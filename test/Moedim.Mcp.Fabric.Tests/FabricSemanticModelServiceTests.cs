@@ -1,13 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Reflection;
 using System.Text;
-using Azure.Core;
 using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using Moedim.Mcp.Fabric.Configuration;
 using Moedim.Mcp.Fabric.Models;
 using Moedim.Mcp.Fabric.Services;
+using Moedim.Mcp.Fabric.Services.Query;
 using Xunit;
 
 namespace Moedim.Mcp.Fabric.Tests;
@@ -279,12 +278,12 @@ public class FabricSemanticModelServiceTests
             WorkspaceId = "workspace-abc",
             DefaultDatasetId = defaultDatasetId,
             ApiBaseUrl = "https://api.powerbi.com/v1.0/myorg",
-            HttpTimeoutSeconds = 30
+            HttpTimeoutSeconds = 30,
+            QueryEndpoint = FabricQueryEndpoint.Json
         });
 
-        var service = new FabricSemanticModelService(factory, options);
-        ReplaceTokenCredential(service, new FakeTokenCredential());
-        return service;
+        var executor = new JsonDaxQueryExecutor(factory, options);
+        return new FabricSemanticModelService(factory, options, executor, executor);
     }
 
     private static HttpResponseMessage CreateJsonResponse(string json, HttpStatusCode statusCode = HttpStatusCode.OK)
@@ -293,13 +292,6 @@ public class FabricSemanticModelServiceTests
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
-    }
-
-    private static void ReplaceTokenCredential(FabricSemanticModelService service, TokenCredential credential)
-    {
-        var field = typeof(FabricSemanticModelService)
-            .GetField("_tokenCredential", BindingFlags.Instance | BindingFlags.NonPublic);
-        field!.SetValue(service, credential);
     }
 
     private static string SampleQueryResultJson() =>
@@ -509,19 +501,6 @@ public class FabricSemanticModelServiceTests
             }
 
             return Task.FromResult(_responses.Dequeue());
-        }
-    }
-
-    private sealed class FakeTokenCredential : TokenCredential
-    {
-        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
-        {
-            return new AccessToken("token", DateTimeOffset.UtcNow.AddMinutes(10));
-        }
-
-        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
-        {
-            return ValueTask.FromResult(new AccessToken("token", DateTimeOffset.UtcNow.AddMinutes(10)));
         }
     }
 }
