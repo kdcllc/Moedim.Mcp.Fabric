@@ -15,18 +15,20 @@ All MCP tools in [FabricSemanticModelTools.cs](src/Moedim.Mcp.Fabric/Tools/Fabri
 ```csharp
 [McpServerTool(Name = "tool_name")]
 [Description("Clear description for LLM understanding")]
-public async Task<string> ToolMethod(
+public Task<CallToolResult> ToolMethod(
     [Description("Parameter description")] string param,
     CancellationToken cancellationToken = default)
 {
-    var result = await _fabricService.ServiceMethod(param, cancellationToken);
-    return result.Success ? (result.FormattedText ?? "Default message") : $"Error: {result.Error}";
+    return ToTextResultAsync(
+        () => _fabricService.ServiceMethod(param, cancellationToken),
+        "Default message");
 }
 ```
 
 **Key rules**:
-- Tools return `string` (formatted text for AI consumption), except the three data tools below
-- **Exception** (goal `fabric-mcp-2027-modernization`, Q&A row 5): `query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` return `CallToolResult` with structured content (`UseStructuredContent = true`) plus a text rendering. Errors set `IsError = true` with `Error: ...` text; exceptions other than cancellation never escape
+- All tools return `CallToolResult`. Failures set `IsError = true` with `Error: ...` text; exceptions other than cancellation never escape
+- `query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` also return structured content (`UseStructuredContent = true`, via `ToStructuredResultAsync`) plus a text rendering; the other tools return text only (`ToTextResultAsync`)
+- Data from Fabric is untrusted: structured content is capped and defanged like text (see [UntrustedText.cs](src/Moedim.Mcp.Fabric/Services/UntrustedText.cs))
 - Every tool is annotated `ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false`; the server has no write operations
 - Use `[Description]` attributes on both methods and parameters for LLM guidance
 - Service layer returns `FabricResponse<T>` with `Success`, `Data`, `Error`, and `FormattedText` properties
@@ -52,7 +54,10 @@ This pattern separates structured data (`Data`) from AI-friendly text (`Formatte
 Configuration is validated at startup using [FabricOptions](src/Moedim.Mcp.Fabric/Configuration/FabricOptions.cs):
 - **Required**: `Fabric:WorkspaceId` - Must be set via appsettings.json or environment variables
 - **Optional**: `Fabric:DefaultDatasetId` - Can be overridden per-query
-- **Authentication**: One singleton `DefaultAzureCredential` (Azure CLI, Managed Identity, VS Code, etc.) behind `CachingTokenCredential`. `FabricAuthHandler` adds tokens per HTTP client (Power BI and Fabric audiences); services do not set authorization headers
+- **Outbound authentication**: `FabricAuthHandler` adds tokens per HTTP client (Power BI and Fabric audiences); services do not set authorization headers. It resolves a keyed `TokenCredential`: by default one singleton `DefaultAzureCredential` (Azure CLI, Managed Identity, VS Code, etc.) behind `CachingTokenCredential`; in HTTP mode with authentication enabled, the per-user On-Behalf-Of credential
+- **Token cache**: `CachingTokenCredential` keys tokens by scopes, claims, tenant and CAE; a Fabric 401 evicts the token and retries once
+- **`Authentication` section** ([FabricAuthOptions](src/Moedim.Mcp.Fabric/Configuration/FabricAuthOptions.cs), HTTP mode, single tenant): `Enabled` (default `false`), `TenantId`, `ClientId`, `Audience`, `Scope` (`access_as_user`), and exactly one of `ClientSecret`, `ClientCertificatePath` or `UseManagedIdentity`. With it enabled, `/mcp` requires an Entra ID bearer token and Fabric is called on behalf of that user, never with the server's own credential
+- **`Http` section** ([HttpServerOptions](src/Moedim.Mcp.Fabric/Configuration/HttpServerOptions.cs)): `BindAddress` (default `localhost`; non-loopback requires authentication and `AllowedHosts`), `AllowedHosts`, `AllowedOrigins`, `PublicBaseUrl`, `TrustForwardedHeaders`
 - **Query endpoint**: `Fabric:QueryEndpoint` = `Arrow` (default) or `Json`
 
 **Setup reference**: See [QUICKSTART.md](src/Moedim.Mcp.Fabric/QUICKSTART.md)
@@ -70,6 +75,8 @@ Uses:
 - `IHttpClientFactory` for HTTP communication
 - `IOptions<FabricOptions>` for configuration injection
 - Full validation with `ValidateOnStart()` to fail fast
+
+HTTP mode is composed by `BuildFabricHttpApp` in [HttpHostExtensions.cs](src/Moedim.Mcp.Fabric/Extensions/HttpHostExtensions.cs), which adds `AddFabricOnBehalfOf` when authentication is enabled (stateless transport in that mode only).
 
 ### 5. Testing Standards
 
@@ -125,6 +132,14 @@ Use the `.NET: Debug MCP Server` launch profile to attach debugger while maintai
 dotnet pack -c Release  # Creates NuGet package with embedded README
 ```
 
+### Branching & Releases
+
+- No `dev` branch; pull requests target `master`
+- Previews: run the publish workflow manually (`workflow_dispatch`) from a `feat/*`, `feature/*` or `fix/*` branch; the version is a prerelease labelled with the branch name without its prefix, and an optional `version` input overrides it (prerelease only)
+- Releases: only on merge to `master`; the GitHub release is built from `CHANGELOG.md` `[Unreleased]` plus generated notes, then the changelog is rotated
+- Version bump comes from commit prefixes: `BREAKING CHANGE:` major, `CHANGE:` minor, others patch ([GitVersion.yml](GitVersion.yml))
+- PR CI requires a `CHANGELOG.md` entry for `src/` changes unless the PR is labelled `skip-changelog`
+
 Package configuration in [Directory.Build.props](Directory.Build.props):
 - `TreatWarningsAsErrors=true` - Strict compilation
 - `GenerateDocumentationFile=true` - XML docs for IntelliSense
@@ -145,18 +160,19 @@ test/Moedim.Mcp.Fabric.Tests/
 
 ## Common Pitfalls
 
-1. **Don't return complex objects from MCP tools** - Return formatted strings; only the three data tools listed above return structured content
+1. **Don't return complex objects from MCP tools** - Return `CallToolResult` with formatted text; only the three data tools listed above add structured content, sanitized like the text
 2. **Don't forget optional dataset override** - All dataset tools accept optional `datasetId` and `workspaceId` parameters
 3. **Authentication requires Azure credentials** - Ensure `az login` or other credential provider is configured
 4. **Logging goes to stderr** - Console writes must not interfere with MCP stdio protocol
 5. **Configuration validation happens at startup** - Invalid config causes immediate failure
+6. **Don't add `Properties/launchSettings.json`** - `dotnet run` would print to stdout and break the stdio transport
 
 ## Adding New MCP Tools
 
 1. Add method to `IFabricSemanticModelService` interface
 2. Implement in `FabricSemanticModelService` with `FabricResponse<T>` return type
 3. Add wrapper in `FabricSemanticModelTools` with `[McpServerTool]` (including the read-only annotations) and `[Description]` attributes
-4. Return formatted string from tool method
+4. Return `CallToolResult` from the tool method through `ToTextResultAsync` or `ToStructuredResultAsync`
 5. Write tests following `MethodName_Condition_ExpectedResult()` pattern
 
 ## External Dependencies
@@ -165,6 +181,9 @@ test/Moedim.Mcp.Fabric.Tests/
 - **Apache.Arrow**: Decodes `executeDaxQueries` results
 - **Microsoft.Extensions.Http.Resilience**: Retries 408/429/5xx honouring `Retry-After`; never retries 400
 - **Azure.Identity**: Default credential chain for Fabric authentication
+- **Microsoft.AspNetCore.Authentication.JwtBearer**: Validates incoming tokens in HTTP mode
+- **Microsoft.Identity.Client** / **Microsoft.Identity.Web.TokenCache**: On-Behalf-Of exchange and its user token cache
+- **Azure.Monitor.OpenTelemetry.AspNetCore**: Telemetry in HTTP mode, only when `AzureMonitor:ConnectionString` is set
 - **Fabric REST API**: `https://api.powerbi.com/v1.0/myorg` (Power BI API) and `https://api.fabric.microsoft.com/v1` (workspace listing)
 
 ## Additional Context

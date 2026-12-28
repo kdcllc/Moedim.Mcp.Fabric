@@ -34,7 +34,7 @@ dotnet run --project src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj --stdio
 
 ### HTTP Mode
 
-Use HTTP transport for a stateless endpoint on the local machine. It listens on localhost only and rejects requests with a non-local `Origin` header (403):
+Use HTTP transport to serve the MCP endpoint at `/mcp`. By default authentication is disabled, the server listens on localhost only, and it rejects requests with an `Origin` header that is neither loopback nor listed in `Http:AllowedOrigins` (403). `GET /health` answers 200 without authentication. The transport is stateless only when `Authentication:Enabled=true` (see [HTTP Mode with Authentication](#http-mode-with-authentication)):
 
 ```bash
 # Default port 5000
@@ -60,6 +60,62 @@ PORT=8080 dotnet run --project src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj --
 ```
 
 **Note**: Command-line arguments take precedence over environment variables.
+
+### HTTP Mode with Authentication
+
+With `Authentication:Enabled=true`, `/mcp` requires a Microsoft Entra ID bearer token from a single tenant, and Fabric and Power BI are called on behalf of that user (OBO). The server never falls back to its own credential. Set up the app registration first: [AppRegistrationSetup.md](AppRegistrationSetup.md).
+
+```bash
+export Authentication__Enabled=true
+export Authentication__TenantId="your-tenant-id"
+export Authentication__ClientId="your-app-client-id"
+
+# Keep the secret in user secrets. They are loaded only in the Development environment.
+dotnet user-secrets set "Authentication:ClientSecret" "your-client-secret" --project src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj
+DOTNET_ENVIRONMENT=Development dotnet run --project src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj --http
+```
+
+Configure exactly one client credential: `ClientSecret`, `ClientCertificatePath` (with optional `ClientCertificatePassword`), or `UseManagedIdentity=true` (with optional `ManagedIdentityClientId`).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `Authentication:Enabled` | `false` | Require bearer tokens in HTTP mode |
+| `Authentication:Instance` | `https://login.microsoftonline.com/` | Entra ID instance used for the authority and the token exchange |
+| `Authentication:TenantId` | | Tenant ID (GUID), required when enabled |
+| `Authentication:ClientId` | | Application (client) ID, required when enabled |
+| `Authentication:Audience` | `api://{ClientId}` | Accepted token audience (the client ID is also accepted) |
+| `Authentication:Scope` | `access_as_user` | Delegated scope the token's `scp` claim must contain |
+| `Authentication:TokenCacheSizeLimitMb` | `100` | Size limit of the user token cache (1-4096) |
+| `Authentication:TokenCacheExpirationMinutes` | `60` | Expiration of user token cache entries (1-1440) |
+
+Responses from `/mcp`:
+
+- Missing or invalid token: 401 with a `WWW-Authenticate` header that carries `resource_metadata`.
+- Token without the required scope: 403.
+- Token exchange rejected: 401. Entra ID unreachable: 503 with `Retry-After: 5`.
+- The protected resource metadata is at `/.well-known/oauth-protected-resource/mcp`.
+
+#### Network settings
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `Http:BindAddress` | `localhost` | Also `0.0.0.0`, `*`, `any` or an IP address |
+| `Http:AllowedHosts` | | Accepted `Host` names; required for a non-loopback bind |
+| `Http:AllowedOrigins` | | Accepted `Origin` values besides loopback |
+| `Http:PublicBaseUrl` | | Externally visible base URL, for example behind a reverse proxy |
+| `Http:TrustForwardedHeaders` | `false` | Trust `X-Forwarded-*` headers from any proxy |
+
+A non-loopback `BindAddress` requires authentication and `AllowedHosts`; otherwise the server prints the errors to stderr and exits with code 1. A loopback bind accepts only loopback `Host` names. The `Host` header is checked as received, before forwarded headers, so behind a proxy that rewrites it, list the upstream host. `/health` is not host filtered.
+
+### Docker
+
+The image runs HTTP mode on port 8080 with authentication enabled, binds `0.0.0.0` and expects TLS to terminate at the ingress. Copy `src/Moedim.Mcp.Fabric/.env.sample` to `src/Moedim.Mcp.Fabric/.env`, set `Fabric__WorkspaceId`, `Authentication__TenantId`, `Authentication__ClientId` and one client credential, then run from the repository root:
+
+```bash
+docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
+```
+
+Keep `--env-file`: without it, the empty values in the compose `environment` section override the same keys from the `.env` file. `Http__AllowedHosts__0` defaults to `localhost`; set it to your public host name when deploying. Use `GET /health` for liveness and readiness probes.
 
 ### Get Help
 
@@ -103,13 +159,13 @@ export Fabric__DefaultDatasetId="optional-default-dataset-id"
 
 ### Authentication
 
-The server uses `DefaultAzureCredential` for authentication. Ensure you're logged in:
+In stdio mode, and in HTTP mode with authentication disabled, the server calls Fabric with `DefaultAzureCredential`. With authentication enabled it uses the caller's identity instead (see [HTTP Mode with Authentication](#http-mode-with-authentication)). For local use, ensure you're logged in:
 
 ```bash
 az login
 ```
 
-The signed-in identity needs:
+The signed-in identity (the calling user when authentication is enabled) needs:
 
 - Read and Build permission on the semantic models it queries.
 - The tenant setting **Dataset Execute Queries REST API** enabled.

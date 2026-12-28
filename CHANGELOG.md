@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - OAuth 2.0 On-Behalf-Of authentication for the HTTP transport, with Entra ID JWT validation and protected resource metadata. Ported from [PR #1](https://github.com/kdcllc/Moedim.Mcp.Fabric/pull/1), with thanks to Miles Barnes.
 - Container support: Dockerfile and Docker Compose.
+- `Http` configuration section: `BindAddress`, `AllowedHosts`, `AllowedOrigins`, `PublicBaseUrl` and `TrustForwardedHeaders`.
 - Azure Monitor / OpenTelemetry telemetry for the HTTP transport, enabled only when a connection string is configured.
 - This changelog.
 
@@ -18,14 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Releases are published only from merges to `master`; previews are published manually from `feat/*`, `feature/*` or `fix/*` branches.
 - The package version is derived from commit message prefixes.
-- Every tool failure is reported with `isError`.
+- All 11 tools return `CallToolResult`, and every tool failure is reported with `isError`.
+- `list_semantic_models` reports `No datasets found` when there are none.
 
 ### Security
 
 - The HTTP transport binds to loopback unless authentication is enabled, and enforces a Host header allowlist.
 - With authentication enabled, a request without a valid token is rejected; the server's own credential is never used in its place.
+- When Entra ID is unreachable during the On-Behalf-Of exchange, the request gets a 503 with `Retry-After`.
 - Token cache keys include claims and tenant.
-- Text returned by tools is sanitized and delimited as untrusted data.
+- Text returned by tools is sanitized and delimited as untrusted data (except `aggregate_data`, whose single value is sanitized but not delimited).
+- Structured content from query, metadata, workspace and distinct-value tools is capped and sanitized like the text.
 - Workspace and dataset IDs are URL-escaped in request paths.
 
 ### Fixed

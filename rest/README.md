@@ -29,9 +29,19 @@ The MCP HTTP transport uses **JSON-RPC 2.0** format with Server-Sent Events (SSE
 
 - `Accept: application/json, text/event-stream`
 
-The server is stateless and accepts `POST` only. `GET /mcp` returns 405. It listens on localhost and returns 403 for a non-local `Origin` header.
+By default, authentication is disabled and the server listens on localhost. It returns 403 for an `Origin` header that is neither a loopback host nor listed in `Http:AllowedOrigins`, and rejects requests whose `Host` header is not allowed.
+
+With `Authentication:Enabled=true`, the transport is stateless and every `/mcp` request needs a Microsoft Entra ID access token that carries the configured scope (`access_as_user` by default):
+
+```http
+Authorization: Bearer <access token>
+```
+
+A missing or invalid token returns 401, and a token without the scope returns 403. Fabric is then called on behalf of the token's user.
 
 All requests use JSON-RPC 2.0 format:
+
+```json
 {
   "jsonrpc": "2.0",
   "id": 1,
