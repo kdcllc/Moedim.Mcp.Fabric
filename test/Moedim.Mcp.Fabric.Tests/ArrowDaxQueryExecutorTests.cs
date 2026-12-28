@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Apache.Arrow;
 using Apache.Arrow.Types;
@@ -96,12 +97,91 @@ public class ArrowDaxQueryExecutorTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WithTruncatedErrorRowsetAfterData_ReturnsFailure()
+    {
+        var error = TestData.Stream(
+            [new Field("ErrorDescription", StringType.Default, true)],
+            [new StringArray.Builder().Append("row text").Build()],
+            1,
+            new Dictionary<string, string> { ["IsError"] = "true", ["FaultString"] = "query blew up" });
+
+        var (result, _) = await RunAsync(TestData.Arrow(Typed(), error[..^16]));
+
+        result.Success.Should().BeFalse();
+        result.Error.Should().Be("query blew up");
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WithNoRows_SucceedsWithEmptyResult()
     {
         var (result, _) = await RunAsync(TestData.Arrow(TestData.StringStream(["a"])));
 
         result.Success.Should().BeTrue(result.Error);
         result.Result!.Rows.Should().BeEmpty();
+        result.Result.Columns.Should().Equal("a");
+    }
+
+    private static readonly byte[] EndOfStream = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+
+    private static byte[] Junk(string kind) => kind switch
+    {
+        "text" => Encoding.UTF8.GetBytes("this is not an arrow stream"),
+        "short" => [1, 2],
+        "huge-length" => [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 1],
+        "bad-metadata" => [0xFF, 0xFF, 0xFF, 0xFF, 64, 0, 0, 0, .. Enumerable.Repeat((byte)0x7F, 64)],
+        "truncated-stream" => Typed()[..^40],
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(4)]
+    public async Task ExecuteAsync_WithEndOfStreamMarkerBeforeData_DecodesFollowingStream(int markerLength)
+    {
+        var (result, _) = await RunAsync(TestData.Arrow(EndOfStream[^markerLength..], Typed()));
+
+        result.Success.Should().BeTrue(result.Error);
+        result.Result!.Rows.Should().HaveCount(3);
+        result.Result.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithOnlyEndOfStreamMarker_SucceedsWithEmptyResult()
+    {
+        var (result, _) = await RunAsync(TestData.Arrow(EndOfStream));
+
+        result.Success.Should().BeTrue(result.Error);
+        result.Result!.Columns.Should().BeEmpty();
+        result.Result.Warnings.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("text")]
+    [InlineData("short")]
+    [InlineData("huge-length")]
+    [InlineData("bad-metadata")]
+    [InlineData("truncated-stream")]
+    public async Task ExecuteAsync_WithTrailingJunkAfterResult_ReturnsResultWithWarning(string kind)
+    {
+        var (result, _) = await RunAsync(TestData.Arrow(Typed(), Junk(kind)));
+
+        result.Success.Should().BeTrue(result.Error);
+        result.Result!.Rows.Should().HaveCount(3);
+        result.Result.Warnings.Should().ContainSingle().Which.Should().Contain("could not be decoded");
+    }
+
+    [Theory]
+    [InlineData("text")]
+    [InlineData("short")]
+    [InlineData("huge-length")]
+    [InlineData("bad-metadata")]
+    public async Task ExecuteAsync_WithOnlyJunk_ReturnsDecodeFailure(string kind)
+    {
+        var (result, _) = await RunAsync(TestData.Arrow(Junk(kind)));
+
+        result.Success.Should().BeFalse();
+        result.Error.Should().Be("The query response could not be decoded");
+        result.Result.Should().BeNull();
     }
 
     [Fact]

@@ -35,7 +35,7 @@ public sealed class JsonDaxQueryExecutor : IDaxQueryExecutor
         int? statusCode = null;
         try
         {
-            var url = $"{_apiBaseUrl}/groups/{request.WorkspaceId}/datasets/{request.DatasetId}/executeQueries";
+            var url = $"{_apiBaseUrl}/groups/{Uri.EscapeDataString(request.WorkspaceId)}/datasets/{Uri.EscapeDataString(request.DatasetId)}/executeQueries";
             var body = new
             {
                 queries = new[] { new { query = request.Query } },

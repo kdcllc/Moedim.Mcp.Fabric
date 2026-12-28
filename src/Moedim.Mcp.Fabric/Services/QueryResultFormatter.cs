@@ -12,7 +12,7 @@ public static class QueryResultFormatter
     private const string Close = "FABRIC_DATA>>>";
 
     /// <summary>
-    /// Renders a header line and pipe-delimited rows between data delimiters.
+    /// Renders a header line and pipe-delimited rows between data delimiters, followed by any notices.
     /// </summary>
     /// <param name="result">The already capped query result</param>
     /// <param name="maxCellLength">The longest cell to emit, including the ellipsis</param>
@@ -20,25 +20,33 @@ public static class QueryResultFormatter
     public static string Format(QueryResult result, int maxCellLength)
     {
         ArgumentNullException.ThrowIfNull(result);
-        if (result.Rows.Count == 0)
+        var lines = new List<string>();
+        if (result.Rows.Count == 0 && result.Columns.Count == 0)
         {
-            return "No results";
+            lines.Add("No results");
+        }
+        else
+        {
+            lines.Add(Open);
+            lines.Add(string.Join(" | ", result.Columns.Select(column => Cell(column, maxCellLength))));
+            lines.AddRange(result.Rows.Select(row => string.Join(
+                " | ",
+                result.Columns.Select(column => Cell(row.GetValueOrDefault(column), maxCellLength)))));
+            lines.Add(Close);
+
+            // Outside the delimiters, so model data cannot pass for it.
+            if (result.Rows.Count == 0)
+            {
+                lines.Add("(no rows)");
+            }
+
+            if (result.Truncated)
+            {
+                lines.Add(TruncationLine(result.Rows.Count));
+            }
         }
 
-        var lines = new List<string>
-        {
-            Open,
-            string.Join(" | ", result.Columns.Select(column => Cell(column, maxCellLength)))
-        };
-        lines.AddRange(result.Rows.Select(row => string.Join(
-            " | ",
-            result.Columns.Select(column => Cell(row.GetValueOrDefault(column), maxCellLength)))));
-        lines.Add(Close);
-
-        if (result.Truncated)
-        {
-            lines.Add(TruncationLine(result.Rows.Count));
-        }
+        lines.AddRange(result.Warnings.Select(warning => $"[warning: {warning}]"));
 
         return string.Join("\n", lines);
     }

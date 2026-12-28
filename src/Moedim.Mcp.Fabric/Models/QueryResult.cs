@@ -31,4 +31,9 @@ public class QueryResult
     /// Gets or sets the row limit applied to the query.
     /// </summary>
     public int RowLimit { get; set; }
+
+    /// <summary>
+    /// Gets or sets the problems found while reading the response that did not prevent returning the result.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
 }

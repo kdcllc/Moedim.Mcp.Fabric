@@ -109,7 +109,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
                 infoViewError = error;
             }
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/tables";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/tables";
             var (json, tablesError) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
             {
@@ -171,7 +171,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (string.IsNullOrEmpty(id))
                 return Fail<DatasetInfo>(NoDatasetError);
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
                 return Fail<DatasetInfo>($"Failed to get dataset details: {error}");
@@ -200,7 +200,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (string.IsNullOrEmpty(id))
                 return Fail<List<DataSourceInfo>>(NoDatasetError);
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/datasources";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/datasources";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
                 return Fail<List<DataSourceInfo>>($"Failed to get datasources: {error}");
@@ -229,7 +229,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (string.IsNullOrEmpty(id))
                 return Fail<List<DatasetParameter>>(NoDatasetError);
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/parameters";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/parameters";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
                 return Fail<List<DatasetParameter>>($"Failed to get parameters: {error}");
@@ -259,7 +259,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (string.IsNullOrEmpty(id))
                 return Fail<List<DatasetRefresh>>(NoDatasetError);
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/refreshes";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/refreshes";
             if (top.HasValue)
             {
                 url += $"?$top={top.Value}";
@@ -293,7 +293,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (string.IsNullOrEmpty(id))
                 return Fail<List<DatasetUserAccess>>(NoDatasetError);
 
-            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/users";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/users";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
                 return Fail<List<DatasetUserAccess>>($"Failed to get dataset users: {error}");
@@ -449,7 +449,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
 
     private static string Sanitize(string raw) => DaxErrorSanitizer.Sanitize(raw);
 
-    private string GroupUrl(string? workspaceId) => $"{_apiBaseUrl}/groups/{workspaceId ?? _options.WorkspaceId}";
+    private string GroupUrl(string? workspaceId) => $"{_apiBaseUrl}/groups/{Uri.EscapeDataString(workspaceId ?? _options.WorkspaceId)}";
 
     private async Task<(string? Json, string? Error)> GetStringAsync(
         string clientName,
