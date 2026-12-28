@@ -35,17 +35,14 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     /// <param name="httpClientFactory">Factory for creating HTTP clients</param>
     /// <param name="options">Fabric configuration options</param>
     /// <param name="queryExecutor">Executor for the configured query endpoint</param>
-    /// <param name="jsonQueryExecutor">The JSON endpoint executor</param>
     public FabricSemanticModelService(
         IHttpClientFactory httpClientFactory,
         IOptions<FabricOptions> options,
-        IDaxQueryExecutor queryExecutor,
-        JsonDaxQueryExecutor jsonQueryExecutor)
+        IDaxQueryExecutor queryExecutor)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(queryExecutor);
-        ArgumentNullException.ThrowIfNull(jsonQueryExecutor);
 
         _httpClientFactory = httpClientFactory;
         _queryExecutor = queryExecutor;
@@ -104,7 +101,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             {
                 var (metadata, error) = await GetInfoViewMetadataAsync(id, workspaceId, cancellationToken);
                 if (metadata is not null)
-                    return Ok(metadata, FormatMetadata(metadata));
+                    return Ok(SanitizeMetadata(metadata), FormatMetadata(metadata));
 
                 infoViewError = error;
             }
@@ -125,7 +122,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
                 Source = "PushTables"
             };
 
-            return Ok(pushMetadata, FormatMetadata(pushMetadata));
+            return Ok(SanitizeMetadata(pushMetadata), FormatMetadata(pushMetadata));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -389,9 +386,9 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             return Ok(
                 new DistinctValuesResult
                 {
-                    TableName = tableName,
-                    ColumnName = columnName,
-                    Values = values,
+                    TableName = Clean(tableName),
+                    ColumnName = Clean(columnName),
+                    Values = values.Select(value => value is string s ? Cell(s) : value).ToList(),
                     FormattedText = text,
                     Truncated = data.Truncated,
                     RowLimit = data.RowLimit
@@ -428,7 +425,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (url is not null)
                 text += $"\n[truncated: stopped after {MaxWorkspacePages} pages]";
 
-            return Ok(workspaces, text);
+            return Ok(workspaces.Select(SanitizeWorkspace).ToList(), text);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -723,18 +720,70 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         return datasets;
     }
 
-    // Model and workspace text can be written by anyone with edit rights, so it is delimited as data.
-    private static string Delimit(IEnumerable<string> lines)
-        => string.Join("\n", lines.Prepend("<<<FABRIC_DATA (untrusted)").Append("FABRIC_DATA>>>"));
+    private string Cell(object? value) => UntrustedText.Cell(value, _options.MaxCellLength);
 
-    private string Cell(object? value) => QueryResultFormatter.Cell(value, _options.MaxCellLength);
+    // Structured data carries the same sanitized text as the text rendering; null stays null.
+    private string? Clean(string? value) => value is null ? null : Cell(value);
+
+    private WorkspaceInfo SanitizeWorkspace(WorkspaceInfo workspace) => new()
+    {
+        Id = Clean(workspace.Id),
+        Name = Clean(workspace.Name),
+        Description = Clean(workspace.Description),
+        Type = Clean(workspace.Type),
+        CapacityId = Clean(workspace.CapacityId)
+    };
+
+    private SemanticModelMetadata SanitizeMetadata(SemanticModelMetadata metadata) => new()
+    {
+        Id = Clean(metadata.Id),
+        Name = Clean(metadata.Name),
+        DisplayName = Clean(metadata.DisplayName),
+        Source = Cell(metadata.Source),
+        Warnings = metadata.Warnings.Select(warning => Cell(warning)).ToList(),
+        Tables = metadata.Tables.Select(table => new TableMetadata
+        {
+            Name = Clean(table.Name),
+            DisplayName = Clean(table.DisplayName),
+            Description = Clean(table.Description),
+            IsHidden = table.IsHidden,
+            Columns = table.Columns.Select(column => new ColumnMetadata
+            {
+                Name = Clean(column.Name),
+                DisplayName = Clean(column.DisplayName),
+                DataType = Clean(column.DataType),
+                Description = Clean(column.Description),
+                IsHidden = column.IsHidden
+            }).ToList()
+        }).ToList(),
+        Measures = metadata.Measures.Select(measure => new MeasureMetadata
+        {
+            Name = Clean(measure.Name),
+            TableName = Clean(measure.TableName),
+            Description = Clean(measure.Description),
+            DataType = Clean(measure.DataType),
+            FormatString = Clean(measure.FormatString),
+            DisplayFolder = Clean(measure.DisplayFolder),
+            Expression = Clean(measure.Expression)
+        }).ToList(),
+        Relationships = metadata.Relationships.Select(relationship => new RelationshipMetadata
+        {
+            FromTable = Clean(relationship.FromTable),
+            FromColumn = Clean(relationship.FromColumn),
+            ToTable = Clean(relationship.ToTable),
+            ToColumn = Clean(relationship.ToColumn),
+            IsActive = relationship.IsActive,
+            CrossFilteringBehavior = Clean(relationship.CrossFilteringBehavior),
+            Cardinality = Clean(relationship.Cardinality)
+        }).ToList()
+    };
 
     private string FormatWorkspaces(List<WorkspaceInfo> workspaces)
     {
         if (workspaces.Count == 0)
             return "No workspaces found";
 
-        return Delimit(workspaces.Select(w =>
+        return UntrustedText.Delimit(workspaces.Select(w =>
         {
             var description = string.IsNullOrWhiteSpace(w.Description) ? "" : $" - {Cell(w.Description)}";
             return $"• {Cell(w.Name)} (ID: {Cell(w.Id)}, Type: {Cell(w.Type ?? "n/a")}, Capacity: {Cell(w.CapacityId ?? "n/a")}){description}";
@@ -780,12 +829,15 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
 
         lines.AddRange(metadata.Warnings.Select(warning => $"Warning: {Cell(warning)}"));
 
-        return Delimit(lines);
+        return UntrustedText.Delimit(lines);
     }
 
     private string FormatDatasets(List<DatasetInfo> datasets)
     {
-        return string.Join("\n", datasets.Select(ds => $"• {ds.Name} (ID: {ds.Id})"));
+        if (datasets.Count == 0)
+            return "No datasets found";
+
+        return UntrustedText.Delimit(datasets.Select(ds => $"• {Cell(ds.Name)} (ID: {Cell(ds.Id)})"));
     }
 
     private DatasetInfo ParseDatasetDetails(string json)
@@ -845,17 +897,17 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         var lines = new List<string>
         {
-            $"Dataset: {dataset.Name}",
-            $"ID: {dataset.Id}",
-            $"Web URL: {dataset.WebUrl}"
+            $"Dataset: {Cell(dataset.Name)}",
+            $"ID: {Cell(dataset.Id)}",
+            $"Web URL: {Cell(dataset.WebUrl)}"
         };
 
         if (dataset.ConfiguredBy != null)
-            lines.Add($"Configured By: {dataset.ConfiguredBy}");
+            lines.Add($"Configured By: {Cell(dataset.ConfiguredBy)}");
         if (dataset.CreatedDate.HasValue)
             lines.Add($"Created Date: {dataset.CreatedDate.Value:yyyy-MM-dd HH:mm:ss}");
         if (dataset.TargetStorageMode != null)
-            lines.Add($"Storage Mode: {dataset.TargetStorageMode}");
+            lines.Add($"Storage Mode: {Cell(dataset.TargetStorageMode)}");
         if (dataset.IsRefreshable.HasValue)
             lines.Add($"Is Refreshable: {dataset.IsRefreshable.Value}");
         if (dataset.AddRowsAPIEnabled.HasValue)
@@ -874,7 +926,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             lines.Add($"  Max Read-Only Replicas: {dataset.QueryScaleOutSettings.MaxReadOnlyReplicas}");
         }
 
-        return string.Join("\n", lines);
+        return UntrustedText.Delimit(lines);
     }
 
     private List<DataSourceInfo> ParseDatasources(string json)
@@ -1053,14 +1105,13 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         if (datasources.Count == 0)
             return "No datasources found";
 
-        return string.Join(
-            "\n",
+        return UntrustedText.Delimit(
             datasources.Select(ds =>
             {
                 var details = ds.ConnectionDetails.Count > 0
-                    ? string.Join(", ", ds.ConnectionDetails.Select(kv => $"{kv.Key}:{kv.Value}"))
+                    ? string.Join(", ", ds.ConnectionDetails.Select(kv => $"{Cell(kv.Key)}:{Cell(kv.Value)}"))
                     : "no connection details";
-                return $"{ds.DatasourceType ?? "Unknown"} (ID: {ds.DatasourceId ?? "n/a"}, Gateway: {ds.GatewayId ?? "n/a"}) | {details}";
+                return $"{Cell(ds.DatasourceType ?? "Unknown")} (ID: {Cell(ds.DatasourceId ?? "n/a")}, Gateway: {Cell(ds.GatewayId ?? "n/a")}) | {details}";
             }));
     }
 
@@ -1069,14 +1120,13 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         if (parameters.Count == 0)
             return "No parameters found";
 
-        return string.Join(
-            "\n",
+        return UntrustedText.Delimit(
             parameters.Select(p =>
             {
                 var suggestions = p.SuggestedValues.Count > 0
-                    ? string.Join(",", p.SuggestedValues)
+                    ? string.Join(",", p.SuggestedValues.Select(value => Cell(value)))
                     : "none";
-                return $"{p.Name} ({p.Type}) Required: {p.IsRequired} Current: {p.CurrentValue ?? "n/a"} Suggested: {suggestions}";
+                return $"{Cell(p.Name)} ({Cell(p.Type)}) Required: {p.IsRequired} Current: {Cell(p.CurrentValue ?? "n/a")} Suggested: {suggestions}";
             }));
     }
 
@@ -1085,14 +1135,13 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         if (refreshes.Count == 0)
             return "No refresh history found";
 
-        return string.Join(
-            "\n",
+        return UntrustedText.Delimit(
             refreshes.Select(r =>
             {
                 var attempts = r.Attempts.Count > 0
-                    ? string.Join("; ", r.Attempts.Select(a => $"Attempt {a.AttemptId}: {a.Type} {a.StartTime:u}->{a.EndTime:u}"))
+                    ? string.Join("; ", r.Attempts.Select(a => $"Attempt {a.AttemptId}: {Cell(a.Type)} {a.StartTime:u}->{a.EndTime:u}"))
                     : "No attempts";
-                return $"{r.Status ?? "Unknown"} | Type: {r.RefreshType ?? "n/a"} | Start: {r.StartTime:u} | End: {r.EndTime:u} | RequestId: {r.RequestId ?? "n/a"} | Attempts: {attempts}";
+                return $"{Cell(r.Status ?? "Unknown")} | Type: {Cell(r.RefreshType ?? "n/a")} | Start: {r.StartTime:u} | End: {r.EndTime:u} | RequestId: {Cell(r.RequestId ?? "n/a")} | Attempts: {attempts}";
             }));
     }
 
@@ -1101,8 +1150,7 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         if (users.Count == 0)
             return "No users found";
 
-        return string.Join(
-            "\n",
-            users.Select(u => $"{u.Identifier} | {u.PrincipalType} | {u.AccessRight}"));
+        return UntrustedText.Delimit(
+            users.Select(u => $"{Cell(u.Identifier)} | {Cell(u.PrincipalType)} | {Cell(u.AccessRight)}"));
     }
 }

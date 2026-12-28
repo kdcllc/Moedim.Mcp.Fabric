@@ -1,4 +1,3 @@
-using System.Globalization;
 using Moedim.Mcp.Fabric.Models;
 
 namespace Moedim.Mcp.Fabric.Services;
@@ -8,9 +7,6 @@ namespace Moedim.Mcp.Fabric.Services;
 /// </summary>
 public static class QueryResultFormatter
 {
-    private const string Open = "<<<FABRIC_DATA (untrusted)";
-    private const string Close = "FABRIC_DATA>>>";
-
     /// <summary>
     /// Renders a header line and pipe-delimited rows between data delimiters, followed by any notices.
     /// </summary>
@@ -27,12 +23,12 @@ public static class QueryResultFormatter
         }
         else
         {
-            lines.Add(Open);
+            lines.Add(UntrustedText.Open);
             lines.Add(string.Join(" | ", result.Columns.Select(column => Cell(column, maxCellLength))));
             lines.AddRange(result.Rows.Select(row => string.Join(
                 " | ",
                 result.Columns.Select(column => Cell(row.GetValueOrDefault(column), maxCellLength)))));
-            lines.Add(Close);
+            lines.Add(UntrustedText.Close);
 
             // Outside the delimiters, so model data cannot pass for it.
             if (result.Rows.Count == 0)
@@ -65,9 +61,7 @@ public static class QueryResultFormatter
         var lines = new List<string>
         {
             $"{Cell(label, maxCellLength)}:",
-            Open,
-            string.Join(", ", values.Select(value => value is null ? "NULL" : Cell(value, maxCellLength))),
-            Close
+            UntrustedText.Delimit([string.Join(", ", values.Select(value => value is null ? "NULL" : Cell(value, maxCellLength)))])
         };
 
         if (truncated)
@@ -85,27 +79,7 @@ public static class QueryResultFormatter
     /// <param name="maxCellLength">The longest text to emit, including the ellipsis</param>
     /// <returns>The cell text</returns>
     public static string Cell(object? value, int maxCellLength)
-    {
-        var text = (Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty)
-            .ReplaceLineEndings(" ")
-            .Replace("<<<", "< < <", StringComparison.Ordinal)
-            .Replace(">>>", "> > >", StringComparison.Ordinal);
-
-        if (text.Length <= maxCellLength)
-        {
-            return text;
-        }
-
-        var length = Math.Max(maxCellLength - 1, 0);
-
-        // Never split a surrogate pair.
-        if (length > 0 && char.IsHighSurrogate(text[length - 1]))
-        {
-            length--;
-        }
-
-        return text[..length] + "…";
-    }
+        => UntrustedText.Cell(value, maxCellLength);
 
     private static string TruncationLine(int rows)
         => $"[truncated: showing first {rows} rows; refine the query or raise Fabric:MaxRows]";

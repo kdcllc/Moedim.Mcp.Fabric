@@ -19,7 +19,7 @@ public class UrlEscapingTests
         var factory = new StubHttpClientFactory(handler);
         var options = TestData.Options(FabricQueryEndpoint.Json);
         var json = new JsonDaxQueryExecutor(factory, options);
-        await call(new FabricSemanticModelService(factory, options, json, json), TestContext.Current.CancellationToken);
+        await call(new FabricSemanticModelService(factory, options, json), TestContext.Current.CancellationToken);
         return handler.Requests.Should().ContainSingle().Which.Uri.AbsoluteUri;
     }
 
