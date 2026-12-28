@@ -1,0 +1,29 @@
+# Runs the MCP server in HTTP mode with Entra ID authentication.
+#
+# The image refuses to start without authentication configuration (fail-fast): set the tenant ID,
+# client ID, one client credential and at least one allowed host.
+#
+# GET /health (anonymous) is the liveness and readiness probe. The runtime image has no curl,
+# so configure the probe in the orchestrator or load balancer.
+#
+# The "environment" entries override "env_file", and ${VAR} is resolved from the shell or --env-file,
+# not from "env_file". To take these values from the server's .env file, run:
+#   docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
+
+services:
+  fabric-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: src/Moedim.Mcp.Fabric/.env
+        required: false
+    environment:
+      Fabric__WorkspaceId: ${Fabric__WorkspaceId:-}
+      Authentication__TenantId: ${Authentication__TenantId:-}
+      Authentication__ClientId: ${Authentication__ClientId:-}
+      Authentication__ClientSecret: ${Authentication__ClientSecret:-}
+      Http__AllowedHosts__0: ${Http__AllowedHosts__0:-localhost}
+      Http__PublicBaseUrl: ${Http__PublicBaseUrl:-}
