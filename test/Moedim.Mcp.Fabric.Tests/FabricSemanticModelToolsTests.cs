@@ -1,8 +1,10 @@
+using System.Reflection;
 using AwesomeAssertions;
 using Moedim.Mcp.Fabric.Models;
 using Moedim.Mcp.Fabric.Services;
 using Moedim.Mcp.Fabric.Tools;
 using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using Xunit;
 
 namespace Moedim.Mcp.Fabric.Tests;
@@ -193,8 +195,127 @@ public class FabricSemanticModelToolsTests
         result.IsError.Should().BeTrue();
     }
 
+    [Fact]
+    public void Tools_WhenReflected_DeclareReadOnlyIdempotentNonDestructive()
+    {
+        var attributes = typeof(FabricSemanticModelTools).GetMethods()
+            .Select(m => m.GetCustomAttribute<McpServerToolAttribute>())
+            .OfType<McpServerToolAttribute>()
+            .ToList();
+
+        attributes.Should().HaveCount(11);
+        attributes.Should().OnlyContain(a => a.ReadOnly && a.Idempotent && !a.Destructive);
+        attributes.Should().ContainSingle(a => a.Name == "list_workspaces");
+    }
+
+    [Theory]
+    [InlineData(true, "Workspaces")]
+    [InlineData(false, "Error: boom")]
+    public async Task ListWorkspaces_WithServiceOutcome_ReturnsText(bool success, string expected)
+    {
+        var service = new StubService
+        {
+            WorkspacesResponse = new() { Success = success, FormattedText = "Workspaces", Error = "boom" }
+        };
+
+        var result = await new FabricSemanticModelTools(service).ListWorkspaces(TestContext.Current.CancellationToken);
+
+        result.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task QuerySemanticModel_WhenSucceeds_ReturnsStructuredRowsWithoutFormattedText()
+    {
+        var service = new StubService
+        {
+            QueryResponse = new()
+            {
+                Success = true,
+                FormattedText = "ok",
+                Data = new QueryResult
+                {
+                    Columns = ["Sales[Amount]"],
+                    Rows = [new() { ["Sales[Amount]"] = 5 }],
+                    FormattedText = "ok"
+                }
+            }
+        };
+
+        var result = await new FabricSemanticModelTools(service)
+            .QuerySemanticModel("EVALUATE T", workspaceId: "ws-2", cancellationToken: TestContext.Current.CancellationToken);
+
+        var json = result.StructuredContent!.Value;
+        json.GetProperty("rows")[0].GetProperty("Sales[Amount]").GetInt32().Should().Be(5);
+        json.EnumerateObject().Select(p => p.Name.ToLowerInvariant()).Should().NotContain("formattedtext");
+        result.IsError.Should().NotBe(true);
+        service.LastWorkspaceId.Should().Be("ws-2");
+    }
+
+    [Fact]
+    public async Task GetDistinctValues_WhenSucceeds_ReturnsStructuredValuesAndText()
+    {
+        var service = new StubService
+        {
+            DistinctValuesResponse = new()
+            {
+                Success = true,
+                FormattedText = "vals",
+                Data = new DistinctValuesResult { Values = ["A"], FormattedText = "vals", Truncated = true, RowLimit = 1 }
+            }
+        };
+
+        var result = await new FabricSemanticModelTools(service)
+            .GetDistinctValues("T", "C", workspaceId: "ws-3", cancellationToken: TestContext.Current.CancellationToken);
+
+        result.StructuredContent!.Value.GetProperty("values")[0].GetString().Should().Be("A");
+        result.StructuredContent.Value.GetProperty("truncated").GetBoolean().Should().BeTrue();
+        result.StructuredContent.Value.GetRawText().Should().NotContain("formattedText");
+        result.Content.Should().ContainSingle().Which.Should().BeOfType<TextContentBlock>().Which.Text.Should().Be("vals");
+        service.LastWorkspaceId.Should().Be("ws-3");
+    }
+
+    [Fact]
+    public async Task GetSemanticModelMetadata_WhenFails_SetsIsErrorWithoutStructuredContent()
+    {
+        var service = new StubService { MetadataResponse = new() { Success = false, Error = "nope" } };
+
+        var result = await new FabricSemanticModelTools(service)
+            .GetSemanticModelMetadata(workspaceId: "ws-4", cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsError.Should().BeTrue();
+        result.StructuredContent.Should().BeNull();
+        service.LastWorkspaceId.Should().Be("ws-4");
+    }
+
+    [Fact]
+    public async Task QuerySemanticModel_WhenServiceThrows_ReturnsErrorResult()
+    {
+        var result = await new FabricSemanticModelTools(new StubService())
+            .QuerySemanticModel("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsError.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ListSemanticModels_WithWorkspaceId_PassesItThrough()
+    {
+        var service = new StubService { ListDatasetsResponse = new() { Success = true, FormattedText = "x" } };
+
+        await new FabricSemanticModelTools(service).ListSemanticModels("ws-5", TestContext.Current.CancellationToken);
+
+        service.LastWorkspaceId.Should().Be("ws-5");
+    }
+
     private sealed class StubService : IFabricSemanticModelService
     {
+        public FabricResponse<List<WorkspaceInfo>>? WorkspacesResponse { get; init; }
+        public string? LastWorkspaceId { get; private set; }
+
+        private Task<T> Reply<T>(T? response, string? workspaceId) where T : class
+        {
+            LastWorkspaceId = workspaceId;
+            return response is null ? throw new InvalidOperationException("not configured") : Task.FromResult(response);
+        }
         public FabricResponse<QueryResult>? QueryResponse { get; init; }
         public FabricResponse<SemanticModelMetadata>? MetadataResponse { get; init; }
         public FabricResponse<List<DatasetInfo>>? ListDatasetsResponse { get; init; }
@@ -207,13 +328,13 @@ public class FabricSemanticModelToolsTests
         public FabricResponse<DistinctValuesResult>? DistinctValuesResponse { get; init; }
 
         public Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(string daxQuery, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(QueryResponse!);
+            => Reply(QueryResponse, workspaceId);
 
         public Task<FabricResponse<SemanticModelMetadata>> GetSemanticModelMetadataAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(MetadataResponse!);
+            => Reply(MetadataResponse, workspaceId);
 
         public Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(ListDatasetsResponse!);
+            => Reply(ListDatasetsResponse, workspaceId);
 
         public Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(DatasetDetailsResponse!);
@@ -234,9 +355,9 @@ public class FabricSemanticModelToolsTests
             => Task.FromResult(AggregationResponse!);
 
         public Task<FabricResponse<DistinctValuesResult>> GetDistinctValuesAsync(string tableName, string columnName, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(DistinctValuesResponse!);
+            => Reply(DistinctValuesResponse, workspaceId);
 
         public Task<FabricResponse<List<WorkspaceInfo>>> ListWorkspacesAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new FabricResponse<List<WorkspaceInfo>> { Success = false });
+            => Task.FromResult(WorkspacesResponse!);
     }
 }

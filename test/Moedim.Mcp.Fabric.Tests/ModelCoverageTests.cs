@@ -7,7 +7,7 @@ namespace Moedim.Mcp.Fabric.Tests;
 public class ModelCoverageTests
 {
     [Fact]
-    public void SemanticModelMetadata_AllowsAssigningProperties()
+    public void SemanticModelMetadata_WhenPropertiesAssigned_RetainsValues()
     {
         var model = new SemanticModelMetadata
         {
@@ -23,7 +23,7 @@ public class ModelCoverageTests
     }
 
     [Fact]
-    public void WorkspaceInfo_AllowsAssigningProperties()
+    public void WorkspaceInfo_WhenPropertiesAssigned_RetainsValues()
     {
         var workspace = new WorkspaceInfo
         {
