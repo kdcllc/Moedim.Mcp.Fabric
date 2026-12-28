@@ -83,6 +83,63 @@ public class FabricAuthHandlerTests
         credential.Calls.Should().Be(1);
     }
 
+    private const string Claims = """{"access_token":{"nbf":{"essential":true,"value":"1700000000"}}}""";
+
+    private static HttpResponseMessage Challenge(string header)
+    {
+        var response = TestData.Json("{}", HttpStatusCode.Unauthorized);
+        response.Headers.TryAddWithoutValidation("WWW-Authenticate", header);
+        return response;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendAsync_With401ClaimsChallenge_RequestsTokenWithDecodedClaims(bool padded)
+    {
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(Claims));
+        var credential = new ContextRecordingCredential();
+        var stub = new StubHttpMessageHandler(
+            Challenge($"Bearer error=\"insufficient_claims\", claims=\"{(padded ? encoded : encoded.TrimEnd('='))}\""),
+            TestData.Json("{}"));
+
+        using var response = await SendAsync(new CachingTokenCredential(credential), stub);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        credential.Contexts.Select(c => c.Claims).Should().Equal(null, Claims);
+        credential.Contexts[1].Scopes.Should().Equal("my-scope");
+        stub.Requests.Select(r => r.Authorization).Should().Equal("Bearer token-1", "Bearer token-2");
+    }
+
+    [Theory]
+    [InlineData("Bearer error=\"invalid_token\"")]
+    [InlineData("Bearer error=\"insufficient_claims\", claims=\"not base64!\"")]
+    [InlineData("Bearer claims=\"\"")]
+    public async Task SendAsync_With401WithoutUsableClaims_ResendsWithoutClaims(string header)
+    {
+        var credential = new ContextRecordingCredential();
+        var stub = new StubHttpMessageHandler(Challenge(header), TestData.Json("{}"));
+
+        using var response = await SendAsync(new CachingTokenCredential(credential), stub);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        credential.Contexts.Select(c => c.Claims).Should().Equal(null, null);
+    }
+
+    private sealed class ContextRecordingCredential : TokenCredential
+    {
+        public List<TokenRequestContext> Contexts { get; } = new();
+
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            Contexts.Add(requestContext);
+            return new AccessToken($"token-{Contexts.Count}", DateTimeOffset.UtcNow.AddHours(1));
+        }
+
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+            => new(GetToken(requestContext, cancellationToken));
+    }
+
     [Fact]
     public async Task SendAsync_With403_DoesNotRetry()
     {

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Azure.Core;
@@ -16,24 +15,48 @@ public sealed class OnBehalfOfTokenCredential : TokenCredential, ITokenCacheInva
 {
     private const string NoUserTokenMessage = "No authenticated user token is available for the On-Behalf-Of exchange.";
 
+    private const int MaxInvalidations = 10_000;
+    private static readonly TimeSpan InvalidationLifetime = TimeSpan.FromMinutes(10);
+
     private readonly IOnBehalfOfClient _client;
     private readonly IUserAssertionAccessor _accessor;
 
-    // Keys are hashes: raw user tokens are never retained.
-    private readonly ConcurrentDictionary<string, byte> _invalidated = new(StringComparer.Ordinal);
+    private readonly TimeProvider _timeProvider;
+
+    // Keys are hashes: raw user tokens are never retained. The list is in flagging order, so the oldest
+    // (and therefore first to expire) entry is always at the head.
+    private readonly Dictionary<string, LinkedListNode<(string Key, DateTimeOffset FlaggedAt)>> _invalidated = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, DateTimeOffset FlaggedAt)> _invalidationOrder = new();
+    private readonly Lock _sync = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OnBehalfOfTokenCredential"/> class.
     /// </summary>
     /// <param name="client">The On-Behalf-Of client</param>
     /// <param name="accessor">The accessor of the current user's token</param>
-    public OnBehalfOfTokenCredential(IOnBehalfOfClient client, IUserAssertionAccessor accessor)
+    /// <param name="timeProvider">The clock that expires invalidation flags; the system clock when null</param>
+    public OnBehalfOfTokenCredential(IOnBehalfOfClient client, IUserAssertionAccessor accessor, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(accessor);
 
         _client = client;
         _accessor = accessor;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// Gets the number of retained invalidation flags.
+    /// </summary>
+    internal int InvalidationCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _invalidated.Count;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -54,7 +77,7 @@ public sealed class OnBehalfOfTokenCredential : TokenCredential, ITokenCacheInva
         }
 
         var key = CreateKey(assertion, requestContext);
-        var forceRefresh = _invalidated.TryRemove(key, out _);
+        var forceRefresh = TryConsumeInvalidation(key);
 
         try
         {
@@ -65,7 +88,7 @@ public sealed class OnBehalfOfTokenCredential : TokenCredential, ITokenCacheInva
         catch when (forceRefresh)
         {
             // Nothing was acquired, so the next attempt must still bypass the cache.
-            _invalidated.TryAdd(key, 0);
+            Flag(key);
             throw;
         }
     }
@@ -76,8 +99,44 @@ public sealed class OnBehalfOfTokenCredential : TokenCredential, ITokenCacheInva
         var assertion = _accessor.GetUserAssertion();
         if (!string.IsNullOrEmpty(assertion))
         {
-            _invalidated.TryAdd(CreateKey(assertion, requestContext), 0);
+            Flag(CreateKey(assertion, requestContext));
         }
+    }
+
+    private void Flag(string key)
+    {
+        lock (_sync)
+        {
+            var now = _timeProvider.GetUtcNow();
+            Remove(key);
+            _invalidated[key] = _invalidationOrder.AddLast((key, now));
+
+            while (_invalidationOrder.First is { } oldest
+                && (_invalidated.Count > MaxInvalidations || now - oldest.Value.FlaggedAt >= InvalidationLifetime))
+            {
+                Remove(oldest.Value.Key);
+            }
+        }
+    }
+
+    private bool TryConsumeInvalidation(string key)
+    {
+        lock (_sync)
+        {
+            return Remove(key) is { } flaggedAt && _timeProvider.GetUtcNow() - flaggedAt < InvalidationLifetime;
+        }
+    }
+
+    // Callers hold _sync.
+    private DateTimeOffset? Remove(string key)
+    {
+        if (!_invalidated.Remove(key, out var node))
+        {
+            return null;
+        }
+
+        _invalidationOrder.Remove(node);
+        return node.Value.FlaggedAt;
     }
 
     private static string CreateKey(string assertion, TokenRequestContext requestContext)

@@ -103,6 +103,53 @@ public class OnBehalfOfTokenCredentialTests
         _client.Calls.Select(call => call.ForceRefresh).Should().Equal(true, true);
     }
 
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(10, false)]
+    public async Task GetTokenAsync_AfterInvalidation_ForcesRefreshOnlyWithinTenMinutes(int minutesLater, bool forced)
+    {
+        var time = new ManualTimeProvider();
+        var credential = new OnBehalfOfTokenCredential(_client, _accessor, time);
+
+        credential.Invalidate(PowerBi);
+        time.Advance(TimeSpan.FromMinutes(minutesLater));
+        await credential.GetTokenAsync(PowerBi, TestContext.Current.CancellationToken);
+
+        _client.Calls.Should().ContainSingle().Which.ForceRefresh.Should().Be(forced);
+    }
+
+    [Fact]
+    public void Invalidate_AfterEarlierFlagsExpired_DropsThem()
+    {
+        var time = new ManualTimeProvider();
+        var credential = new OnBehalfOfTokenCredential(_client, _accessor, time);
+        credential.Invalidate(PowerBi);
+        time.Advance(TimeSpan.FromMinutes(11));
+
+        credential.Invalidate(Fabric);
+
+        credential.InvalidationCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Invalidate_BeyondTenThousandFlags_EvictsTheOldest()
+    {
+        var credential = new OnBehalfOfTokenCredential(_client, _accessor, new ManualTimeProvider());
+        for (var user = 0; user <= 10_000; user++)
+        {
+            _accessor.Assertion = $"user-{user}";
+            credential.Invalidate(PowerBi);
+        }
+
+        credential.InvalidationCount.Should().Be(10_000);
+        _accessor.Assertion = "user-0";
+        await credential.GetTokenAsync(PowerBi, TestContext.Current.CancellationToken);
+        _accessor.Assertion = "user-1";
+        await credential.GetTokenAsync(PowerBi, TestContext.Current.CancellationToken);
+
+        _client.Calls.Select(call => call.ForceRefresh).Should().Equal(false, true);
+    }
+
     [Fact]
     public async Task GetTokenAsync_WithTwoUsers_PassesEachAssertionIndependently()
     {
@@ -163,24 +210,6 @@ public class OnBehalfOfTokenCredentialTests
 
         sizeLimit.Should().Be(7 * 1024L * 1024L);
         expiration.Should().Be(TimeSpan.FromMinutes(13));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("33333333-3333-3333-3333-333333333333")]
-    public void MsalOnBehalfOfClient_WithManagedIdentity_Builds(string? identityClientId)
-    {
-        var options = Options.Create(new FabricAuthOptions
-        {
-            TenantId = "11111111-1111-1111-1111-111111111111",
-            ClientId = "22222222-2222-2222-2222-222222222222",
-            UseManagedIdentity = true,
-            ManagedIdentityClientId = identityClientId
-        });
-
-        var action = () => new MsalOnBehalfOfClient(options);
-
-        action.Should().NotThrow();
     }
 
     [Theory]

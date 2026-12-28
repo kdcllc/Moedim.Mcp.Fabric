@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using Azure.Core;
 using Azure.Identity;
@@ -8,8 +7,6 @@ using Microsoft.Identity.Client;
 using Microsoft.Identity.Web;
 using Microsoft.Identity.Web.TokenCacheProviders.InMemory;
 using Moedim.Mcp.Fabric.Configuration;
-
-[assembly: InternalsVisibleTo("Moedim.Mcp.Fabric.Tests")]
 
 namespace Moedim.Mcp.Fabric.Services.Http;
 
@@ -51,8 +48,14 @@ public sealed class MsalOnBehalfOfClient : IOnBehalfOfClient
             .ExecuteAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return new AccessToken(result.AccessToken, result.ExpiresOn);
+        return ToAccessToken(result);
     }
+
+    /// <summary>
+    /// Maps an MSAL result to the Azure token type.
+    /// </summary>
+    internal static AccessToken ToAccessToken(AuthenticationResult result)
+        => new(result.AccessToken, result.ExpiresOn);
 
     /// <summary>
     /// Computes the bounds of the user token cache.

@@ -151,6 +151,99 @@ public class CachingTokenCredentialTests
         asyncInner.Calls.Should().Be(calls);
     }
 
+    [Fact]
+    public async Task GetTokenAsync_WithInjectedClock_RefreshesWhenItAdvances()
+    {
+        var time = new ManualTimeProvider();
+        var inner = new FakeTokenCredential(() => time.GetUtcNow().AddHours(1));
+        var cache = new CachingTokenCredential(inner, time);
+
+        await GetAsync(cache, Context());
+        time.Advance(TimeSpan.FromMinutes(56));
+        var second = await GetAsync(cache, Context());
+
+        second.Token.Should().Be("token-2");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetToken_WithExpiredTokenAndFailingRefresh_RemovesIt(bool async)
+    {
+        var time = new ManualTimeProvider();
+        var fail = false;
+        var inner = new FakeTokenCredential(
+            () => fail ? throw new InvalidOperationException("unavailable") : time.GetUtcNow().AddHours(1));
+        var cache = new CachingTokenCredential(inner, time);
+        await GetAsync(cache, Context());
+        time.Advance(TimeSpan.FromHours(2));
+        fail = true;
+
+        var action = async () => _ = async
+            ? await GetAsync(cache, Context())
+            : cache.GetToken(Context(), TestContext.Current.CancellationToken);
+
+        await action.Should().ThrowAsync<InvalidOperationException>();
+        cache.TokenCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetTokenAsync_BeyondKeyCap_EvictsTheOldest()
+    {
+        var inner = new FakeTokenCredential();
+        var cache = new CachingTokenCredential(inner);
+        for (var key = 0; key <= 1024; key++)
+        {
+            await GetAsync(cache, Context(scopes: [$"scope-{key}"]));
+        }
+
+        cache.KeyCount.Should().Be(1024);
+        await GetAsync(cache, Context(scopes: ["scope-1024"]));
+        await GetAsync(cache, Context(scopes: ["scope-1"]));
+        inner.Calls.Should().Be(1025);
+        await GetAsync(cache, Context(scopes: ["scope-0"]));
+        inner.Calls.Should().Be(1026);
+    }
+
+    [Fact]
+    public async Task GetTokenAsync_BeyondKeyCapWithExpiredEntry_EvictsItBeforeOlderLiveOnes()
+    {
+        var time = new ManualTimeProvider();
+        var lifetime = TimeSpan.FromHours(8);
+        var inner = new FakeTokenCredential(() => time.GetUtcNow() + lifetime);
+        var cache = new CachingTokenCredential(inner, time);
+        await GetAsync(cache, Context(scopes: ["oldest"]));
+        lifetime = TimeSpan.FromHours(1);
+        await GetAsync(cache, Context(scopes: ["short-lived"]));
+        lifetime = TimeSpan.FromHours(8);
+        for (var key = 0; key < 1022; key++)
+        {
+            await GetAsync(cache, Context(scopes: [$"scope-{key}"]));
+        }
+
+        time.Advance(TimeSpan.FromHours(2));
+        await GetAsync(cache, Context(scopes: ["overflow"]));
+        await GetAsync(cache, Context(scopes: ["oldest"]));
+
+        cache.KeyCount.Should().Be(1024);
+        inner.Calls.Should().Be(1025);
+    }
+
+    [Fact]
+    public async Task GetTokenAsync_WithManyFailingKeys_StaysWithinKeyCap()
+    {
+        var inner = new FakeTokenCredential(() => throw new InvalidOperationException("unavailable"));
+        var cache = new CachingTokenCredential(inner);
+
+        for (var key = 0; key < 1100; key++)
+        {
+            var action = async () => await GetAsync(cache, Context(scopes: [$"scope-{key}"]));
+            await action.Should().ThrowAsync<InvalidOperationException>();
+        }
+
+        cache.KeyCount.Should().BeLessThanOrEqualTo(1024);
+    }
+
     /// <summary>Returns the scope as the token and holds the fetch of one scope until released.</summary>
     private sealed class GatedCredential(string gatedScope) : TokenCredential
     {
@@ -176,4 +269,14 @@ public class CachingTokenCredentialTests
             return new AccessToken(scope, DateTimeOffset.UtcNow.AddHours(1));
         }
     }
+}
+
+/// <summary>A clock that moves only when told to.</summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private DateTimeOffset _now = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => _now;
+
+    public void Advance(TimeSpan by) => _now += by;
 }
