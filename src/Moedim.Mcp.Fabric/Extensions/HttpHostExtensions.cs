@@ -3,6 +3,7 @@ using DotNetEnv.Configuration;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -57,7 +58,6 @@ public static class HttpHostExtensions
         var httpSection = builder.Configuration.GetSection(HttpServerOptions.SectionName);
         var http = httpSection.Get<HttpServerOptions>() ?? new HttpServerOptions();
 
-        builder.Services.AddOptions<FabricAuthOptions>().Bind(authSection);
         var httpOptions = builder.Services
             .AddOptions<HttpServerOptions>()
             .Bind(httpSection)
@@ -70,6 +70,8 @@ public static class HttpHostExtensions
         httpOptions.Validate(
             _ => auth.Enabled || kestrelSection.GetChildren().All(endpoint => IsLoopbackUrl(endpoint["Url"])),
             "Kestrel:Endpoints contains a non-loopback address; set Authentication:Enabled=true to expose the server");
+
+        ConfigureHostFiltering(builder.Services, http);
 
         builder.Services.AddFabricSemanticModel(builder.Configuration);
         builder.AddFabricTelemetry();
@@ -86,6 +88,8 @@ public static class HttpHostExtensions
         }
         else
         {
+            // AddFabricOnBehalfOf binds these when auth is enabled; the HTTP options validator needs them always.
+            builder.Services.AddOptions<FabricAuthOptions>().Bind(authSection);
             mcp.WithHttpTransport();
         }
 
@@ -94,6 +98,12 @@ public static class HttpHostExtensions
         builder.WebHost.ConfigureKestrel(options => Listen(options, http, port));
 
         var app = builder.Build();
+
+        // Runs before the forwarded headers, so that the Host header the server received is checked and
+        // X-Forwarded-Host cannot satisfy the allowlist. Health probes send the pod address as Host.
+        app.UseWhen(
+            context => !context.Request.Path.StartsWithSegments(HealthPath),
+            branch => branch.UseHostFiltering());
 
         if (http.TrustForwardedHeaders)
         {
@@ -116,8 +126,8 @@ public static class HttpHostExtensions
             app.UseHttpsRedirection();
         }
 
-        // Reject browser requests from non-local origins (DNS rebinding protection)
-        app.UseLocalOriginGuard();
+        // Reject browser requests from unknown origins (DNS rebinding protection)
+        app.UseLocalOriginGuard(http.AllowedOrigins);
         app.UseRouting();
 
         if (auth.Enabled)
@@ -146,19 +156,42 @@ public static class HttpHostExtensions
     /// Gets the messages of a startup options validation failure.
     /// </summary>
     /// <param name="exception">The exception thrown at startup.</param>
-    /// <returns>Every failure message, or null when the exception is not only options validation failures.</returns>
+    /// <returns>Every distinct failure message, or null when the exception is not only options validation failures.</returns>
     internal static IReadOnlyList<string>? GetStartupValidationErrors(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
 
+        // Distinct: validating the HTTP options reads the authentication options, so their failures are reported twice.
         return exception switch
         {
-            OptionsValidationException validation => validation.Failures.ToArray(),
+            OptionsValidationException validation => validation.Failures.Distinct().ToArray(),
             AggregateException aggregate when aggregate.InnerExceptions.Count > 0
                 && aggregate.InnerExceptions.All(inner => inner is OptionsValidationException)
-                => aggregate.InnerExceptions.Cast<OptionsValidationException>().SelectMany(inner => inner.Failures).ToArray(),
+                => aggregate.InnerExceptions.Cast<OptionsValidationException>().SelectMany(inner => inner.Failures).Distinct().ToArray(),
             _ => null
         };
+    }
+
+    private static void ConfigureHostFiltering(IServiceCollection services, HttpServerOptions http)
+    {
+        // The web host adds its own filter for every path, which would apply the list to the health checks too.
+        // The type is internal to ASP.NET Core, hence the match by name.
+        foreach (var filter in services
+            .Where(descriptor => descriptor.ServiceType == typeof(IStartupFilter)
+                && descriptor.ImplementationType?.Name == "HostFilteringStartupFilter")
+            .ToList())
+        {
+            services.Remove(filter);
+        }
+
+        services.PostConfigure<HostFilteringOptions>(options =>
+        {
+            options.AllowedHosts = http.IsLoopbackBind()
+                ? ["localhost", "127.0.0.1", "[::1]"]
+                : http.AllowedHosts.Where(host => !string.IsNullOrWhiteSpace(host)).ToList();
+            options.AllowEmptyHosts = false;
+            options.IncludeFailureMessage = false;
+        });
     }
 
     private static void AddFabricAuthentication(IServiceCollection services, FabricAuthOptions auth, HttpServerOptions http)

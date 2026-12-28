@@ -17,12 +17,31 @@ public static class LocalOriginGuard
     /// <param name="app">The application builder.</param>
     /// <returns>The application builder.</returns>
     public static IApplicationBuilder UseLocalOriginGuard(this IApplicationBuilder app)
+        => app.UseLocalOriginGuard([]);
+
+    /// <summary>
+    /// Adds middleware that returns 403 for requests whose <c>Origin</c> header is neither a loopback host nor one
+    /// of the allowed origins (same scheme, host and port). Requests without an <c>Origin</c> header pass through.
+    /// </summary>
+    /// <param name="app">The application builder.</param>
+    /// <param name="allowedOrigins">The absolute origins accepted besides the loopback ones.</param>
+    /// <returns>The application builder.</returns>
+    public static IApplicationBuilder UseLocalOriginGuard(
+        this IApplicationBuilder app,
+        IReadOnlyCollection<string> allowedOrigins)
     {
         ArgumentNullException.ThrowIfNull(app);
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+
+        // Invalid entries are skipped, not thrown on: options validation reports them when the host starts.
+        var allowed = allowedOrigins
+            .Select(value => Uri.TryCreate(value, UriKind.Absolute, out var entry) ? entry : null)
+            .OfType<Uri>()
+            .ToArray();
 
         return app.Use(async (context, next) =>
         {
-            if (context.Request.Headers.TryGetValue("Origin", out var origin) && !IsLocalOrigin(origin))
+            if (context.Request.Headers.TryGetValue("Origin", out var origin) && !IsAllowedOrigin(origin, allowed))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 context.Response.ContentType = "text/plain";
@@ -34,8 +53,11 @@ public static class LocalOriginGuard
         });
     }
 
-    private static bool IsLocalOrigin(StringValues origin) =>
+    private static bool IsAllowedOrigin(StringValues origin, Uri[] allowed) =>
         origin.Count == 1
         && Uri.TryCreate(origin[0], UriKind.Absolute, out var uri)
-        && uri.Host is "localhost" or "127.0.0.1" or "[::1]";
+        && (uri.Host is "localhost" or "127.0.0.1" or "[::1]"
+            || allowed.Any(entry => string.Equals(entry.Scheme, uri.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(entry.Host, uri.Host, StringComparison.OrdinalIgnoreCase)
+                && entry.Port == uri.Port));
 }
