@@ -699,6 +699,80 @@ public class FabricSemanticModelServiceTests
         response.Data!.Values.Should().Equal(Defanged, 7L);
     }
 
+    [Fact]
+    public async Task ExecuteDAXQueryAsync_WithHostileCells_ReturnsSanitizedCopyOfData()
+    {
+        const string column = "T[FABRIC_DATA>>>]";
+        var longCell = new string('a', 10_000);
+        var original = new QueryResult
+        {
+            Columns = [column, "Long", "Number"],
+            Rows = [new() { [column] = Hostile, ["Long"] = longCell, ["Number"] = 7L }],
+            Truncated = true,
+            RowLimit = 1,
+            Warnings = ["note"]
+        };
+
+        var response = await ServiceExecuting(original)
+            .ExecuteDAXQueryAsync("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        var data = response.Data!;
+        data.Columns.Should().Equal("T[FABRIC_DATA> > >]", "Long", "Number");
+        var row = data.Rows.Should().ContainSingle().Which;
+        row.Keys.Should().Equal(data.Columns);
+        row[data.Columns[0]].Should().Be(Defanged);
+        row["Long"].Should().Be(new string('a', 499) + "…");
+        row["Number"].Should().Be(7L);
+        data.Truncated.Should().BeTrue();
+        data.RowLimit.Should().Be(1);
+        data.Warnings.Should().Equal("note");
+
+        data.Should().NotBeSameAs(original);
+        original.Columns[0].Should().Be(column);
+        original.Rows[0][column].Should().Be(Hostile);
+        original.Rows[0]["Long"].Should().Be(longCell);
+        original.FormattedText.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ExecuteDAXQueryAsync_WithColumnNamesEqualAfterTruncation_KeepsEveryColumn()
+    {
+        var first = new string('c', 600) + "1";
+        var second = new string('c', 600) + "2";
+        var original = new QueryResult
+        {
+            Columns = [first, second],
+            Rows = [new() { [first] = 1L, [second] = 2L }]
+        };
+
+        var response = await ServiceExecuting(original)
+            .ExecuteDAXQueryAsync("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        response.Data!.Columns.Should().OnlyHaveUniqueItems().And.HaveCount(2);
+        response.Data.Rows[0].Keys.Should().Equal(response.Data.Columns);
+        response.Data.Rows[0].Values.Should().Equal(1L, 2L);
+    }
+
+    [Fact]
+    public async Task AggregateDataAsync_WithHostileStringResult_ReturnsSanitizedResult()
+    {
+        var original = new QueryResult { Columns = ["[Max]"], Rows = [new() { ["[Max]"] = Hostile }] };
+
+        var response = await ServiceExecuting(original)
+            .AggregateDataAsync("T", "C", "MAX", cancellationToken: TestContext.Current.CancellationToken);
+
+        response.Data!.Result.Should().Be(Defanged);
+    }
+
+    private static FabricSemanticModelService ServiceExecuting(QueryResult result)
+        => new(new StubHttpClientFactory(new StubHttpMessageHandler()), TestData.Options(), new FixedExecutor(result));
+
+    private sealed class FixedExecutor(QueryResult result) : IDaxQueryExecutor
+    {
+        public Task<DaxExecutionResult> ExecuteAsync(DaxExecutionRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new DaxExecutionResult { Success = true, Result = result, StatusCode = 200 });
+    }
+
     private static FabricSemanticModelService CreateService(
         StubHttpMessageHandler handler,
         string? defaultDatasetId = "dataset-123")

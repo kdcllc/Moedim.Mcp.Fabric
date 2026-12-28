@@ -11,7 +11,8 @@ namespace Moedim.Mcp.Fabric.Extensions;
 
 /// <summary>
 /// Lets an MCP request through only when the user's token can be exchanged for a Power BI token.
-/// A failed exchange is a 401; there is no fallback to a server credential.
+/// A failed exchange is a 401, or a 503 when the identity provider is unreachable;
+/// there is no fallback to a server credential.
 /// </summary>
 internal sealed class OnBehalfOfGateMiddleware
 {
@@ -47,6 +48,18 @@ internal sealed class OnBehalfOfGateMiddleware
                 .AcquireTokenOnBehalfOfAsync(assertion, [PowerBiScope], false, context.RequestAborted)
                 .ConfigureAwait(false);
         }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning("On-Behalf-Of exchange unavailable: {Reason}", ex.GetType().Name);
+            await UnavailableAsync(context).ConfigureAwait(false);
+            return;
+        }
+        catch (MsalException ex) when (IsUnavailable(ex))
+        {
+            _logger.LogWarning("On-Behalf-Of exchange unavailable: {Reason} ({ErrorCode})", ex.GetType().Name, ex.ErrorCode);
+            await UnavailableAsync(context).ConfigureAwait(false);
+            return;
+        }
         catch (MsalException ex)
         {
             // Neither the message nor the exception is logged: they could contain the token.
@@ -62,6 +75,18 @@ internal sealed class OnBehalfOfGateMiddleware
         }
 
         await _next(context).ConfigureAwait(false);
+    }
+
+    private static bool IsUnavailable(MsalException exception)
+        => exception is MsalServiceException { StatusCode: >= 500 }
+            || exception.ErrorCode == MsalError.RequestTimeout;
+
+    private static async Task UnavailableAsync(HttpContext context)
+    {
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        context.Response.Headers.RetryAfter = "5";
+        context.Response.ContentType = "text/plain";
+        await context.Response.WriteAsync("Service Unavailable", context.RequestAborted).ConfigureAwait(false);
     }
 
     private async Task RejectAsync(HttpContext context, string? claims)

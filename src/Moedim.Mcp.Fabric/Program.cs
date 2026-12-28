@@ -114,7 +114,7 @@ static void ShowHelp()
     Console.WriteLine();
     Console.WriteLine("Transport Mode Options:");
     Console.WriteLine("  --stdio                    Use stdio transport (default)");
-    Console.WriteLine("  --http                     Use HTTP/SSE transport (stateless mode)");
+    Console.WriteLine("  --http                     Use HTTP transport (stateless when Authentication:Enabled=true)");
     Console.WriteLine();
     Console.WriteLine("HTTP Mode Options:");
     Console.WriteLine("  --port, -p <number>        Port number for HTTP server (default: 5000, range: 1-65535)");

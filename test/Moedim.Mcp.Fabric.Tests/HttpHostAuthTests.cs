@@ -136,6 +136,29 @@ public sealed class HttpHostAuthTests : IDisposable
         _fabric.Requests.Should().BeEmpty();
     }
 
+    public static TheoryData<Exception> UnavailableFailures => new()
+    {
+        new HttpRequestException("connection refused"),
+        new MsalServiceException("service_not_available", "down", 503),
+        new MsalClientException(MsalError.RequestTimeout, "timed out")
+    };
+
+    [Theory]
+    [MemberData(nameof(UnavailableFailures), DisableDiscoveryEnumeration = true)]
+    public async Task Mcp_WhenIdentityProviderUnreachable_Returns503AndNeverCallsFabric(Exception failure)
+    {
+        _obo.Failure = failure;
+        await using var app = await StartAsync();
+
+        using var response = await PostAsync(app, ListDatasets, Token());
+
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(5));
+        response.Headers.Contains("WWW-Authenticate").Should().BeFalse();
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).Should().Be("Service Unavailable");
+        _fabric.Requests.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(Audience, Authority)]
     [InlineData(ClientId, $"https://sts.windows.net/{TenantId}/")]

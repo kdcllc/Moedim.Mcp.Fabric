@@ -72,9 +72,9 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             if (execution.Result is not { } result)
                 return Fail<QueryResult>($"Query execution failed: {execution.Error}");
 
-            result.FormattedText = QueryResultFormatter.Format(result, _options.MaxCellLength);
+            var text = QueryResultFormatter.Format(result, _options.MaxCellLength);
 
-            return Ok(result, result.FormattedText);
+            return Ok(SanitizeResult(result, text), text);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -724,6 +724,43 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
 
     // Structured data carries the same sanitized text as the text rendering; null stays null.
     private string? Clean(string? value) => value is null ? null : Cell(value);
+
+    // A sanitized copy, so structured rows are capped and defanged like the text. The executor's result is left alone.
+    private QueryResult SanitizeResult(QueryResult result, string formattedText)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        // Names that become equal after truncation are numbered, so that no column is lost.
+        string Name(string original)
+        {
+            if (!names.TryGetValue(original, out var name))
+            {
+                var cell = Cell(original);
+                name = cell;
+                for (var suffix = 2; !used.Add(name); suffix++)
+                {
+                    name = $"{cell} ({suffix})";
+                }
+
+                names[original] = name;
+            }
+
+            return name;
+        }
+
+        return new QueryResult
+        {
+            Columns = result.Columns.Select(Name).ToList(),
+            Rows = result.Rows
+                .Select(row => row.ToDictionary(pair => Name(pair.Key), pair => pair.Value is string s ? Cell(s) : pair.Value))
+                .ToList(),
+            FormattedText = formattedText,
+            Truncated = result.Truncated,
+            RowLimit = result.RowLimit,
+            Warnings = [.. result.Warnings]
+        };
+    }
 
     private WorkspaceInfo SanitizeWorkspace(WorkspaceInfo workspace) => new()
     {
