@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using Moedim.Mcp.Fabric.Models;
 using Moedim.Mcp.Fabric.Services;
+using Moedim.Mcp.Fabric.Services.Query;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -40,14 +41,13 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "list_semantic_models", Title = "List semantic models",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Lists all available semantic models (datasets) in the Microsoft Fabric workspace")]
-    public async Task<string> ListSemanticModels(
+    public Task<CallToolResult> ListSemanticModels(
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.ListDatasetsAsync(workspaceId, cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No datasets found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.ListDatasetsAsync(workspaceId, cancellationToken),
+            "No datasets found");
     }
 
     /// <summary>
@@ -73,15 +73,14 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "get_dataset_details", Title = "Get dataset details",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Retrieves full dataset info (name, URL, owner, created, storage, refresh, security, scale-out); use when asked for all info about a dataset")]
-    public async Task<string> GetDatasetDetails(
+    public Task<CallToolResult> GetDatasetDetails(
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetDetailsAsync(datasetId, workspaceId, cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No details found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.GetDatasetDetailsAsync(datasetId, workspaceId, cancellationToken),
+            "No details found");
     }
 
     /// <summary>
@@ -90,15 +89,14 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "get_dataset_datasources", Title = "Get dataset datasources",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Lists all datasources configured for a Microsoft Fabric dataset")]
-    public async Task<string> GetDatasetDatasources(
+    public Task<CallToolResult> GetDatasetDatasources(
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasourcesAsync(datasetId, workspaceId, cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No datasources found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.GetDatasourcesAsync(datasetId, workspaceId, cancellationToken),
+            "No datasources found");
     }
 
     /// <summary>
@@ -107,15 +105,14 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "get_dataset_parameters", Title = "Get dataset parameters",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Lists mashup parameters defined for a Microsoft Fabric dataset")]
-    public async Task<string> GetDatasetParameters(
+    public Task<CallToolResult> GetDatasetParameters(
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetParametersAsync(datasetId, workspaceId, cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No parameters found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.GetDatasetParametersAsync(datasetId, workspaceId, cancellationToken),
+            "No parameters found");
     }
 
     /// <summary>
@@ -124,16 +121,15 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "get_dataset_refresh_history", Title = "Get dataset refresh history",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Retrieves refresh history entries for a Microsoft Fabric dataset")]
-    public async Task<string> GetDatasetRefreshHistory(
+    public Task<CallToolResult> GetDatasetRefreshHistory(
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         [Description("Optional number of entries to return (default API limit applies)")] int? top = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetRefreshHistoryAsync(datasetId, workspaceId: workspaceId, top: top, cancellationToken: cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No refresh history found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.GetRefreshHistoryAsync(datasetId, workspaceId: workspaceId, top: top, cancellationToken: cancellationToken),
+            "No refresh history found");
     }
 
     /// <summary>
@@ -142,15 +138,14 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "get_dataset_users", Title = "Get dataset users",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Lists principals that have access to a Microsoft Fabric dataset")]
-    public async Task<string> GetDatasetUsers(
+    public Task<CallToolResult> GetDatasetUsers(
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetUsersAsync(datasetId, workspaceId, cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No users found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.GetDatasetUsersAsync(datasetId, workspaceId, cancellationToken),
+            "No users found");
     }
 
     /// <summary>
@@ -159,7 +154,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "aggregate_data", Title = "Aggregate data",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Performs an aggregation operation (SUM, AVG, COUNT, MIN, MAX) on a column in a semantic model table")]
-    public async Task<string> AggregateData(
+    public Task<CallToolResult> AggregateData(
         [Description("The name of the table containing the column")] string tableName,
         [Description("The name of the column to aggregate")] string columnName,
         [Description("The aggregation function to apply (SUM, AVG, COUNT, MIN, MAX)")] string aggregationFunction,
@@ -167,16 +162,9 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional workspace ID. If not provided, uses the configured workspace")] string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.AggregateDataAsync(
-            tableName,
-            columnName,
-            aggregationFunction,
-            datasetId,
-            workspaceId,
-            cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "Aggregation completed")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.AggregateDataAsync(tableName, columnName, aggregationFunction, datasetId, workspaceId, cancellationToken),
+            "Aggregation completed");
     }
 
     /// <summary>
@@ -204,12 +192,11 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [McpServerTool(Name = "list_workspaces", Title = "List workspaces",
         ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Lists the Microsoft Fabric workspaces that the signed-in identity can access")]
-    public async Task<string> ListWorkspaces(CancellationToken cancellationToken = default)
+    public Task<CallToolResult> ListWorkspaces(CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.ListWorkspacesAsync(cancellationToken).ConfigureAwait(false);
-        return result.Success
-            ? (result.FormattedText ?? "No workspaces found")
-            : $"Error: {result.Error}";
+        return ToTextResultAsync(
+            () => _fabricService.ListWorkspacesAsync(cancellationToken),
+            "No workspaces found");
     }
 
     private static async Task<CallToolResult> ToStructuredResultAsync<T>(
@@ -236,6 +223,28 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return ErrorResult(ex.Message);
+        }
+    }
+
+    private static async Task<CallToolResult> ToTextResultAsync<T>(
+        Func<Task<FabricResponse<T>>> operation,
+        string fallbackText)
+        where T : class
+    {
+        try
+        {
+            var result = await operation().ConfigureAwait(false);
+            return result.Success
+                ? new CallToolResult
+                {
+                    IsError = false,
+                    Content = [new TextContentBlock { Text = result.FormattedText ?? fallbackText }]
+                }
+                : ErrorResult(result.Error);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ErrorResult(DaxErrorSanitizer.Sanitize(ex.Message));
         }
     }
 
