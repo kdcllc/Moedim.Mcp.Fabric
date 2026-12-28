@@ -23,5 +23,6 @@ public class DistinctValuesResult
     /// <summary>
     /// Gets or sets the formatted text representation of the distinct values result.
     /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string FormattedText { get; set; } = string.Empty;
 }

@@ -422,16 +422,11 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
                 url = ParseWorkspacePage(json, workspaces);
             }
 
-            var lines = workspaces
-                .Select(w => $"• {w.Name} (ID: {w.Id}, Type: {w.Type ?? "n/a"}, Capacity: {w.CapacityId ?? "n/a"}){(string.IsNullOrWhiteSpace(w.Description) ? "" : $" - {w.Description.ReplaceLineEndings(" ")}")}")
-                .ToList();
-
-            if (lines.Count == 0)
-                lines.Add("No workspaces found");
+            var text = FormatWorkspaces(workspaces);
             if (url is not null)
-                lines.Add($"[truncated: stopped after {MaxWorkspacePages} pages]");
+                text += $"\n[truncated: stopped after {MaxWorkspacePages} pages]";
 
-            return Ok(workspaces, string.Join("\n", lines));
+            return Ok(workspaces, text);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -726,18 +721,36 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         return datasets;
     }
 
-    private static string FormatMetadata(SemanticModelMetadata metadata)
+    // Model and workspace text can be written by anyone with edit rights, so it is delimited as data.
+    private static string Delimit(IEnumerable<string> lines)
+        => string.Join("\n", lines.Prepend("<<<FABRIC_DATA (untrusted)").Append("FABRIC_DATA>>>"));
+
+    private string Cell(object? value) => QueryResultFormatter.Cell(value, _options.MaxCellLength);
+
+    private string FormatWorkspaces(List<WorkspaceInfo> workspaces)
+    {
+        if (workspaces.Count == 0)
+            return "No workspaces found";
+
+        return Delimit(workspaces.Select(w =>
+        {
+            var description = string.IsNullOrWhiteSpace(w.Description) ? "" : $" - {Cell(w.Description)}";
+            return $"• {Cell(w.Name)} (ID: {Cell(w.Id)}, Type: {Cell(w.Type ?? "n/a")}, Capacity: {Cell(w.CapacityId ?? "n/a")}){description}";
+        }));
+    }
+
+    private string FormatMetadata(SemanticModelMetadata metadata)
     {
         static string Hidden(bool hidden) => hidden ? " [hidden]" : "";
-        static string Note(string? text) => text is null ? "" : $" - {text.ReplaceLineEndings(" ")}";
+        string Note(string? text) => text is null ? "" : $" - {Cell(text)}";
 
         var lines = new List<string>();
         foreach (var table in metadata.Tables)
         {
-            lines.Add($"Table: {table.DisplayName ?? table.Name}{Hidden(table.IsHidden)}{Note(table.Description)}");
+            lines.Add($"Table: {Cell(table.DisplayName ?? table.Name)}{Hidden(table.IsHidden)}{Note(table.Description)}");
             foreach (var col in table.Columns)
             {
-                lines.Add($"  - {col.DisplayName ?? col.Name} ({col.DataType}){Hidden(col.IsHidden)}{Note(col.Description)}");
+                lines.Add($"  - {Cell(col.DisplayName ?? col.Name)} ({Cell(col.DataType)}){Hidden(col.IsHidden)}{Note(col.Description)}");
             }
         }
 
@@ -746,13 +759,13 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
             lines.Add("Measures:");
             foreach (var measure in metadata.Measures)
             {
-                lines.Add($"  - {measure.TableName}.{measure.Name} ({measure.DataType}){Note(measure.Description)}");
+                lines.Add($"  - {Cell(measure.TableName)}.{Cell(measure.Name)} ({Cell(measure.DataType)}){Note(measure.Description)}");
                 if (measure.FormatString is not null)
-                    lines.Add($"    Format: {measure.FormatString}");
+                    lines.Add($"    Format: {Cell(measure.FormatString)}");
                 if (measure.DisplayFolder is not null)
-                    lines.Add($"    Folder: {measure.DisplayFolder}");
+                    lines.Add($"    Folder: {Cell(measure.DisplayFolder)}");
                 if (measure.Expression is not null)
-                    lines.Add($"    Expression: {measure.Expression}");
+                    lines.Add($"    Expression: {Cell(measure.Expression)}");
             }
         }
 
@@ -760,12 +773,12 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         {
             lines.Add("Relationships:");
             lines.AddRange(metadata.Relationships.Select(r =>
-                $"  - {r.FromTable}.{r.FromColumn} -> {r.ToTable}.{r.ToColumn} (cardinality: {r.Cardinality ?? "n/a"}, cross filter: {r.CrossFilteringBehavior ?? "n/a"}, {(r.IsActive ? "active" : "inactive")})"));
+                $"  - {Cell(r.FromTable)}.{Cell(r.FromColumn)} -> {Cell(r.ToTable)}.{Cell(r.ToColumn)} (cardinality: {Cell(r.Cardinality ?? "n/a")}, cross filter: {Cell(r.CrossFilteringBehavior ?? "n/a")}, {(r.IsActive ? "active" : "inactive")})"));
         }
 
-        lines.AddRange(metadata.Warnings.Select(warning => $"Warning: {warning}"));
+        lines.AddRange(metadata.Warnings.Select(warning => $"Warning: {Cell(warning)}"));
 
-        return string.Join("\n", lines);
+        return Delimit(lines);
     }
 
     private string FormatDatasets(List<DatasetInfo> datasets)

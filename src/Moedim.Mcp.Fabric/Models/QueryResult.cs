@@ -19,6 +19,7 @@ public class QueryResult
     /// <summary>
     /// Gets or sets the formatted text representation of the query result.
     /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string FormattedText { get; set; } = string.Empty;
 
     /// <summary>
