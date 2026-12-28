@@ -14,7 +14,8 @@ on:
         type: string
 
 concurrency:
-  group: publish-${{ github.ref }}
+  # Each merge to master gets its own group so no release is dropped; previews queue per branch.
+  group: publish-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: false
 
 permissions: {}
@@ -194,17 +195,19 @@ jobs:
       - name: Rotate the changelog
         if: github.event_name == 'push'
         run: |
-          git fetch origin master
-          # If master's changelog moved on since this commit, rotating would file newer entries under this release.
-          if ! git diff --quiet "${{ github.sha }}" origin/master -- CHANGELOG.md; then
-            echo "::warning::CHANGELOG.md changed on master after this run started; move the $VERSION entries by hand."
-            exit 0
-          fi
-          git checkout -B master origin/master
-          sed -i "s/^## \[Unreleased\]\$/## [Unreleased]\n\n## [$VERSION] - $(date -u +%F)/" CHANGELOG.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "CHORE: Release notes for $VERSION [skip ci]" CHANGELOG.md
-          if ! git push origin HEAD:master; then
-            echo "::warning::Could not push the changelog rotation to master (branch protection or a concurrent push)."
-          fi
+          # Rotate on top of the latest master; only the entries in notes.md (this release) move.
+          for _ in 1 2; do
+            git fetch origin master
+            git reset --hard origin/master
+            bash scripts/rotate-changelog.sh CHANGELOG.md "$VERSION" "$(date -u +%F)" notes.md
+            if git diff --quiet -- CHANGELOG.md; then
+              exit 0
+            fi
+            git commit -m "CHORE: Release notes for $VERSION [skip ci]" CHANGELOG.md
+            if git push origin HEAD:master; then
+              exit 0
+            fi
+          done
+          echo "::warning::Could not push the changelog rotation for $VERSION to master (branch protection or concurrent pushes)."

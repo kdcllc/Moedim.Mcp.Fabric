@@ -6,8 +6,11 @@
 # GET /health (anonymous) is the liveness and readiness probe. The runtime image has no curl,
 # so configure the probe in the orchestrator or load balancer.
 #
-# The "environment" entries override "env_file", and ${VAR} is resolved from the shell or --env-file,
-# not from "env_file". To take these values from the server's .env file, run:
+# Settings come from the server's .env file (src/Moedim.Mcp.Fabric/.env), so a plain
+# "docker compose up --build" uses them. They are deliberately not repeated under "environment":
+# an entry there overrides "env_file", even when the shell does not set the variable.
+# Shell exports do NOT override these values: put overrides in .env, or pass -e KEY=value to "docker compose run".
+# Exception: Http__AllowedHosts__0 is taken from the shell or --env-file and defaults to "localhost":
 #   docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
 
 services:
@@ -21,9 +24,4 @@ services:
       - path: src/Moedim.Mcp.Fabric/.env
         required: false
     environment:
-      Fabric__WorkspaceId: ${Fabric__WorkspaceId:-}
-      Authentication__TenantId: ${Authentication__TenantId:-}
-      Authentication__ClientId: ${Authentication__ClientId:-}
-      Authentication__ClientSecret: ${Authentication__ClientSecret:-}
       Http__AllowedHosts__0: ${Http__AllowedHosts__0:-localhost}
-      Http__PublicBaseUrl: ${Http__PublicBaseUrl:-}
