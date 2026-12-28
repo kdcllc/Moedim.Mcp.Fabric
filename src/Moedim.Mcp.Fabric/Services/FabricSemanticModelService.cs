@@ -392,7 +392,9 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
                     TableName = tableName,
                     ColumnName = columnName,
                     Values = values,
-                    FormattedText = text
+                    FormattedText = text,
+                    Truncated = data.Truncated,
+                    RowLimit = data.RowLimit
                 },
                 text);
         }

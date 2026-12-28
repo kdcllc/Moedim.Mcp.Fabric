@@ -25,4 +25,14 @@ public class DistinctValuesResult
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string FormattedText { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether values were omitted because of the row limit.
+    /// </summary>
+    public bool Truncated { get; set; }
+
+    /// <summary>
+    /// Gets or sets the row limit applied to the query.
+    /// </summary>
+    public int RowLimit { get; set; }
 }
