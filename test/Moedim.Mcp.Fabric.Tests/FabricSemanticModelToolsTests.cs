@@ -1,4 +1,4 @@
-using FluentAssertions;
+using AwesomeAssertions;
 using Moedim.Mcp.Fabric.Models;
 using Moedim.Mcp.Fabric.Services;
 using Moedim.Mcp.Fabric.Tools;
@@ -21,7 +21,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.QuerySemanticModel("EVALUATE ROW('x')");
+        var result = await tools.QuerySemanticModel("EVALUATE ROW('x')", cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("ok");
     }
@@ -39,7 +39,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.ListSemanticModels();
+        var result = await tools.ListSemanticModels(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Error: failure");
     }
@@ -57,7 +57,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.AggregateData("Sales", "Amount", "SUM");
+        var result = await tools.AggregateData("Sales", "Amount", "SUM", cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("SUM(Sales.Amount)=10");
     }
@@ -67,7 +67,7 @@ public class FabricSemanticModelToolsTests
     {
         var service = new StubService
         {
-            MetadataResponse = new FabricResponse<List<TableMetadata>>
+            MetadataResponse = new FabricResponse<SemanticModelMetadata>
             {
                 Success = true,
                 FormattedText = "Tables"
@@ -75,7 +75,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetSemanticModelMetadata();
+        var result = await tools.GetSemanticModelMetadata(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Tables");
     }
@@ -93,7 +93,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDatasetDetails();
+        var result = await tools.GetDatasetDetails(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Details");
     }
@@ -111,7 +111,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDatasetDatasources();
+        var result = await tools.GetDatasetDatasources(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Sources");
     }
@@ -129,7 +129,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDatasetParameters();
+        var result = await tools.GetDatasetParameters(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Parameters");
     }
@@ -147,7 +147,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDatasetRefreshHistory();
+        var result = await tools.GetDatasetRefreshHistory(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("History");
     }
@@ -165,7 +165,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDatasetUsers();
+        var result = await tools.GetDatasetUsers(cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Users");
     }
@@ -183,7 +183,7 @@ public class FabricSemanticModelToolsTests
         };
         var tools = new FabricSemanticModelTools(service);
 
-        var result = await tools.GetDistinctValues("Sales", "Category");
+        var result = await tools.GetDistinctValues("Sales", "Category", cancellationToken: TestContext.Current.CancellationToken);
 
         result.Should().Be("Error: bad");
     }
@@ -191,7 +191,7 @@ public class FabricSemanticModelToolsTests
     private sealed class StubService : IFabricSemanticModelService
     {
         public FabricResponse<QueryResult>? QueryResponse { get; init; }
-        public FabricResponse<List<TableMetadata>>? MetadataResponse { get; init; }
+        public FabricResponse<SemanticModelMetadata>? MetadataResponse { get; init; }
         public FabricResponse<List<DatasetInfo>>? ListDatasetsResponse { get; init; }
         public FabricResponse<DatasetInfo>? DatasetDetailsResponse { get; init; }
         public FabricResponse<List<DataSourceInfo>>? DatasourcesResponse { get; init; }
@@ -201,34 +201,37 @@ public class FabricSemanticModelToolsTests
         public FabricResponse<AggregationResult>? AggregationResponse { get; init; }
         public FabricResponse<DistinctValuesResult>? DistinctValuesResponse { get; init; }
 
-        public Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(string daxQuery, string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(string daxQuery, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(QueryResponse!);
 
-        public Task<FabricResponse<List<TableMetadata>>> GetSemanticModelMetadataAsync(string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<SemanticModelMetadata>> GetSemanticModelMetadataAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(MetadataResponse!);
 
-        public Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(CancellationToken cancellationToken = default)
+        public Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(ListDatasetsResponse!);
 
-        public Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(DatasetDetailsResponse!);
 
-        public Task<FabricResponse<List<DataSourceInfo>>> GetDatasourcesAsync(string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<List<DataSourceInfo>>> GetDatasourcesAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(DatasourcesResponse!);
 
-        public Task<FabricResponse<List<DatasetParameter>>> GetDatasetParametersAsync(string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<List<DatasetParameter>>> GetDatasetParametersAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(ParametersResponse!);
 
-        public Task<FabricResponse<List<DatasetRefresh>>> GetRefreshHistoryAsync(string? datasetId = null, int? top = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<List<DatasetRefresh>>> GetRefreshHistoryAsync(string? datasetId = null, string? workspaceId = null, int? top = null, CancellationToken cancellationToken = default)
             => Task.FromResult(RefreshHistoryResponse!);
 
-        public Task<FabricResponse<List<DatasetUserAccess>>> GetDatasetUsersAsync(string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<List<DatasetUserAccess>>> GetDatasetUsersAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(DatasetUsersResponse!);
 
-        public Task<FabricResponse<AggregationResult>> AggregateDataAsync(string tableName, string columnName, string aggregationFunction, string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<AggregationResult>> AggregateDataAsync(string tableName, string columnName, string aggregationFunction, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(AggregationResponse!);
 
-        public Task<FabricResponse<DistinctValuesResult>> GetDistinctValuesAsync(string tableName, string columnName, string? datasetId = null, CancellationToken cancellationToken = default)
+        public Task<FabricResponse<DistinctValuesResult>> GetDistinctValuesAsync(string tableName, string columnName, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
             => Task.FromResult(DistinctValuesResponse!);
+
+        public Task<FabricResponse<List<WorkspaceInfo>>> ListWorkspacesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new FabricResponse<List<WorkspaceInfo>> { Success = false });
     }
 }

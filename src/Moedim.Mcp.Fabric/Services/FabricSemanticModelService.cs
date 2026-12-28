@@ -45,6 +45,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     public async Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(
         string daxQuery,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -71,7 +72,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
             var jsonContent = JsonSerializer.Serialize(requestBody);
             var content = new StringContent(jsonContent, System.Text.Encoding.UTF8, "application/json");
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/executeQueries";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/executeQueries";
             var response = await PostAsync(url, content, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -107,27 +108,28 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// <summary>
     /// Gets metadata for a semantic model.
     /// </summary>
-    public async Task<FabricResponse<List<TableMetadata>>> GetSemanticModelMetadataAsync(
+    public async Task<FabricResponse<SemanticModelMetadata>> GetSemanticModelMetadataAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             var id = datasetId ?? _defaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<TableMetadata>>
+                return new FabricResponse<SemanticModelMetadata>
                 {
                     Success = false,
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/tables";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/tables";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
             {
                 var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<TableMetadata>>
+                return new FabricResponse<SemanticModelMetadata>
                 {
                     Success = false,
                     Error = $"Failed to get metadata: {response.StatusCode} - {error}\nURL: {url}\nDataset ID: {id}"
@@ -137,16 +139,21 @@ public class FabricSemanticModelService : IFabricSemanticModelService
             var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
             var tables = ParseTableMetadata(responseBody);
 
-            return new FabricResponse<List<TableMetadata>>
+            return new FabricResponse<SemanticModelMetadata>
             {
                 Success = true,
-                Data = tables,
+                Data = new SemanticModelMetadata
+                {
+                    Id = id,
+                    Tables = tables,
+                    Source = "PushTables"
+                },
                 FormattedText = FormatTableMetadata(tables)
             };
         }
         catch (Exception ex)
         {
-            return new FabricResponse<List<TableMetadata>>
+            return new FabricResponse<SemanticModelMetadata>
             {
                 Success = false,
                 Error = $"Exception getting metadata: {ex.Message}"
@@ -158,11 +165,12 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// Lists all datasets in the workspace.
     /// </summary>
     public async Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -200,6 +208,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -212,7 +221,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -250,6 +259,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DataSourceInfo>>> GetDatasourcesAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -262,7 +272,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/datasources";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/datasources";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -300,6 +310,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetParameter>>> GetDatasetParametersAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -312,7 +323,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/parameters";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/parameters";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -350,6 +361,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetRefresh>>> GetRefreshHistoryAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         int? top = null,
         CancellationToken cancellationToken = default)
     {
@@ -363,7 +375,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/refreshes";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/refreshes";
             if (top.HasValue)
             {
                 url += $"?$top={top.Value}";
@@ -406,6 +418,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetUserAccess>>> GetDatasetUsersAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -418,7 +431,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                     Error = "Dataset ID not provided and no default dataset configured"
                 };
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/users";
+            var url = $"{_apiBaseUrl}/groups/{workspaceId ?? _workspaceId}/datasets/{id}/users";
             var response = await GetAsync(url, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -459,6 +472,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         string columnName,
         string aggregationFunction,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -474,7 +488,7 @@ public class FabricSemanticModelService : IFabricSemanticModelService
                 _ => throw new ArgumentException($"Unsupported aggregation function: {aggregationFunction}")
             };
 
-            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken);
+            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, workspaceId, cancellationToken);
 
             if (!queryResponse.Success || queryResponse.Data?.Rows.Count == 0)
             {
@@ -519,12 +533,13 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         string tableName,
         string columnName,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             var daxQuery = $"EVALUATE DISTINCT('{tableName}'[{columnName}])";
-            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken);
+            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, workspaceId, cancellationToken);
 
             if (!queryResponse.Success || queryResponse.Data == null)
             {
@@ -562,6 +577,17 @@ public class FabricSemanticModelService : IFabricSemanticModelService
             };
         }
     }
+
+    /// <summary>
+    /// Lists workspaces. Not available yet.
+    /// </summary>
+    public Task<FabricResponse<List<WorkspaceInfo>>> ListWorkspacesAsync(
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new FabricResponse<List<WorkspaceInfo>>
+        {
+            Success = false,
+            Error = "Workspace listing is not available yet"
+        });
 
     // Private helper methods
 

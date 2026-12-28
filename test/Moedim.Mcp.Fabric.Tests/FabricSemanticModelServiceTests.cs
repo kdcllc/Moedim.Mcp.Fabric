@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text;
 using Azure.Core;
-using FluentAssertions;
+using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using Moedim.Mcp.Fabric.Configuration;
 using Moedim.Mcp.Fabric.Models;
@@ -20,7 +20,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleQueryResultJson()));
         var service = CreateService(handler);
 
-        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')");
+        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data.Should().NotBeNull();
@@ -35,7 +35,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler();
         var service = CreateService(handler, defaultDatasetId: null);
 
-        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')");
+        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Dataset ID not provided");
@@ -48,7 +48,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleDatasetsJson()));
         var service = CreateService(handler);
 
-        var response = await service.ListDatasetsAsync();
+        var response = await service.ListDatasetsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data.Should().HaveCount(2);
@@ -61,7 +61,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.ListDatasetsAsync();
+        var response = await service.ListDatasetsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Failed to list datasets");
@@ -73,11 +73,11 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleTableMetadataJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetSemanticModelMetadataAsync();
+        var response = await service.GetSemanticModelMetadataAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data.Should().NotBeNull();
-        response.Data![0].Columns[0].DataType.Should().Be("Double");
+        response.Data!.Tables[0].Columns[0].DataType.Should().Be("Double");
         response.FormattedText.Should().Contain("Sales Table");
     }
 
@@ -87,7 +87,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.GetSemanticModelMetadataAsync();
+        var response = await service.GetSemanticModelMetadataAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Failed to get metadata");
@@ -99,7 +99,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleDatasetDetailsJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasetDetailsAsync();
+        var response = await service.GetDatasetDetailsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.ConfiguredBy.Should().Be("owner@contoso.com");
@@ -113,7 +113,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler();
         var service = CreateService(handler, defaultDatasetId: null);
 
-        var response = await service.GetDatasetDetailsAsync();
+        var response = await service.GetDatasetDetailsAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Dataset ID not provided");
@@ -125,7 +125,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleDatasourcesJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasourcesAsync();
+        var response = await service.GetDatasourcesAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Single().ConnectionDetails["server"].Should().Be("localhost");
@@ -138,7 +138,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasourcesAsync();
+        var response = await service.GetDatasourcesAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Failed to get datasources");
@@ -150,7 +150,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleParametersJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasetParametersAsync();
+        var response = await service.GetDatasetParametersAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Single().SuggestedValues.Should().Contain("2024");
@@ -163,7 +163,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasetParametersAsync();
+        var response = await service.GetDatasetParametersAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Failed to get parameters");
@@ -175,7 +175,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleRefreshHistoryJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetRefreshHistoryAsync(top: 1);
+        var response = await service.GetRefreshHistoryAsync(top: 1, cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Single().Attempts.Should().ContainSingle();
@@ -188,7 +188,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler();
         var service = CreateService(handler, defaultDatasetId: null);
 
-        var response = await service.GetRefreshHistoryAsync();
+        var response = await service.GetRefreshHistoryAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Dataset ID not provided");
@@ -200,7 +200,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleDatasetUsersJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasetUsersAsync();
+        var response = await service.GetDatasetUsersAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Single().AccessRight.Should().Be("Read");
@@ -213,7 +213,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.GetDatasetUsersAsync();
+        var response = await service.GetDatasetUsersAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Failed to get dataset users");
@@ -225,7 +225,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler();
         var service = CreateService(handler);
 
-        var response = await service.AggregateDataAsync("Sales", "Amount", "Median");
+        var response = await service.AggregateDataAsync("Sales", "Amount", "Median", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Unsupported aggregation function");
@@ -237,7 +237,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleAggregationResultJson()));
         var service = CreateService(handler);
 
-        var response = await service.AggregateDataAsync("Sales", "Amount", "SUM");
+        var response = await service.AggregateDataAsync("Sales", "Amount", "SUM", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Result.Should().Be(123);
@@ -250,7 +250,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse("{\"error\":\"bad\"}", HttpStatusCode.BadRequest));
         var service = CreateService(handler);
 
-        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')");
+        var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeFalse();
         response.Error.Should().Contain("Query execution failed");
@@ -262,7 +262,7 @@ public class FabricSemanticModelServiceTests
         var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleDistinctValuesJson()));
         var service = CreateService(handler);
 
-        var response = await service.GetDistinctValuesAsync("Sales", "Category");
+        var response = await service.GetDistinctValuesAsync("Sales", "Category", cancellationToken: TestContext.Current.CancellationToken);
 
         response.Success.Should().BeTrue();
         response.Data!.Values.Should().BeEquivalentTo(new object?[] { "A", "B" });

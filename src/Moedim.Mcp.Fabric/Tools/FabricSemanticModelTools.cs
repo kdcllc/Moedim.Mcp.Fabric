@@ -22,7 +22,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "Query executed successfully")
             : $"Error: {result.Error}";
@@ -35,7 +35,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
     [Description("Lists all available semantic models (datasets) in the Microsoft Fabric workspace")]
     public async Task<string> ListSemanticModels(CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.ListDatasetsAsync(cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.ListDatasetsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No datasets found")
             : $"Error: {result.Error}";
@@ -50,7 +50,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetSemanticModelMetadataAsync(datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetSemanticModelMetadataAsync(datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No metadata found")
             : $"Error: {result.Error}";
@@ -65,7 +65,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetDetailsAsync(datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetDatasetDetailsAsync(datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No details found")
             : $"Error: {result.Error}";
@@ -80,7 +80,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasourcesAsync(datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetDatasourcesAsync(datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No datasources found")
             : $"Error: {result.Error}";
@@ -95,7 +95,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetParametersAsync(datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetDatasetParametersAsync(datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No parameters found")
             : $"Error: {result.Error}";
@@ -111,7 +111,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional number of entries to return (default API limit applies)")] int? top = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetRefreshHistoryAsync(datasetId, top, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetRefreshHistoryAsync(datasetId, top: top, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No refresh history found")
             : $"Error: {result.Error}";
@@ -126,7 +126,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         [Description("Optional dataset ID. If not provided, uses the default dataset")] string? datasetId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _fabricService.GetDatasetUsersAsync(datasetId, cancellationToken).ConfigureAwait(false);
+        var result = await _fabricService.GetDatasetUsersAsync(datasetId, cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No users found")
             : $"Error: {result.Error}";
@@ -149,7 +149,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
             columnName,
             aggregationFunction,
             datasetId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "Aggregation completed")
             : $"Error: {result.Error}";
@@ -170,7 +170,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
             tableName,
             columnName,
             datasetId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken).ConfigureAwait(false);
         return result.Success
             ? (result.FormattedText ?? "No distinct values found")
             : $"Error: {result.Error}";

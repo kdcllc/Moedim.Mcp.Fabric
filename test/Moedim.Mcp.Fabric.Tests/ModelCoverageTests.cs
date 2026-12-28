@@ -1,4 +1,4 @@
-using FluentAssertions;
+using AwesomeAssertions;
 using Moedim.Mcp.Fabric.Models;
 using Xunit;
 
