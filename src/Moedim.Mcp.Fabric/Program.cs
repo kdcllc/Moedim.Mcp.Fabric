@@ -33,7 +33,7 @@ if (config.UseHttp)
     // Configure MCP server with HTTP transport
     builder.Services
         .AddMcpServer()
-        .WithHttpTransport(options => options.Stateless = true)
+        .WithHttpTransport()
         .WithTools<FabricSemanticModelTools>();
 
     // Configure HTTP port via environment or directly on webhost settings
@@ -50,6 +50,9 @@ if (config.UseHttp)
         webApp.UseHttpsRedirection();
     }
 
+    // Reject browser requests from non-local origins (DNS rebinding protection)
+    webApp.UseLocalOriginGuard();
+
     // Enable routing
     webApp.UseRouting();
 
@@ -59,7 +62,7 @@ if (config.UseHttp)
     Console.WriteLine($"Fabric Semantic Model MCP Server initialized [HTTP Mode]");
     Console.WriteLine($"Endpoint: http://localhost:{config.Port}/mcp");
     Console.WriteLine($"HTTPS Redirection: {(!config.DisableHttpsRedirect && !webApp.Environment.IsDevelopment() ? "Enabled" : "Disabled")}");
-    Console.WriteLine("Available tools: query_semantic_model, list_semantic_models, get_semantic_model_metadata, aggregate_data, get_distinct_values");
+    Console.WriteLine($"Available tools: {string.Join(", ", ToolCatalog.GetToolNames())}");
 
     await webApp.RunAsync();
 }
@@ -85,7 +88,7 @@ else
     var host = builder.Build();
 
     Console.Error.WriteLine("Fabric Semantic Model MCP Server initialized [Stdio Mode]");
-    Console.Error.WriteLine("Available tools: query_semantic_model, list_semantic_models, get_semantic_model_metadata, aggregate_data, get_distinct_values");
+    Console.Error.WriteLine($"Available tools: {string.Join(", ", ToolCatalog.GetToolNames())}");
 
     await host.RunAsync();
 }
@@ -150,6 +153,11 @@ static void ShowHelp()
     Console.WriteLine("  PORT=<number>             Set HTTP port (command-line --port takes precedence)");
     Console.WriteLine("  Fabric:WorkspaceId        Microsoft Fabric workspace ID (required)");
     Console.WriteLine("  Fabric:DefaultDatasetId   Default dataset ID for queries (optional)");
+    Console.WriteLine("  Fabric:QueryEndpoint      DAX query endpoint: Arrow or Json (default: Arrow)");
+    Console.WriteLine("  Fabric:MaxRows            Maximum rows returned by a query (default: 500, range: 1-100000)");
+    Console.WriteLine("  Fabric:MaxCellLength      Maximum length of a formatted cell (default: 500, range: 16-100000)");
+    Console.WriteLine("  Fabric:QueryTimeoutSeconds  DAX query timeout in seconds (default: 120, range: 1-3600)");
+    Console.WriteLine("  Use a double underscore in environment variable names, e.g. Fabric__WorkspaceId");
     Console.WriteLine();
     Console.WriteLine("Examples:");
     Console.WriteLine("  # Run in stdio mode (default)");

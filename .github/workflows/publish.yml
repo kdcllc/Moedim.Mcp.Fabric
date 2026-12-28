@@ -46,7 +46,7 @@ jobs:
         with:
           fetch-depth: 0 # to fetch all history for all tags and branches
 
-      - uses: actions/setup-dotnet@v3
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
@@ -79,7 +79,15 @@ jobs:
         run:
           dotnet build ${{ env.solution }} --configuration ${{ env.configuration }} -p:Version=${{ steps.gitversion.outputs.semVer }}
       - name: Test
-        run: dotnet test --no-build --verbosity normal
+        run: dotnet test --no-build -c Release --verbosity normal
+
+      - name: Stamp server.json version
+        env:
+          VERSION: ${{ steps.gitversion.outputs.semVer }}
+        run: |
+          file=src/Moedim.Mcp.Fabric/.mcp/server.json
+          jq --arg v "$VERSION" '.version = $v | .packages[0].version = $v' "$file" > "$file.tmp"
+          mv "$file.tmp" "$file"
 
       - name: Package Moedim.Mcp.Fabric.sln
         run: |

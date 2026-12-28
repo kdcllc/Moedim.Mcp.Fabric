@@ -35,7 +35,7 @@ public class ServiceCollectionExtensionsTests
         options.HttpTimeoutSeconds.Should().Be(45);
 
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("FabricAPI");
-        client.Timeout.Should().Be(TimeSpan.FromSeconds(45));
+        client.Timeout.Should().Be(Timeout.InfiniteTimeSpan);
         client.DefaultRequestHeaders.Accept.ToString().Should().Contain("application/json");
     }
 
