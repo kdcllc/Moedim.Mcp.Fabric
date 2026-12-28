@@ -153,6 +153,7 @@ The server exposes 10 powerful tools for interacting with Microsoft Fabric seman
 
 - **`query_semantic_model`** — Execute ad-hoc DAX queries against semantic models with optional dataset override
 - **`list_semantic_models`** — Enumerate all datasets in the configured Fabric workspace
+- **`list_workspaces`** — List the Fabric workspaces the signed-in identity can access
 - **`get_semantic_model_metadata`** — Retrieve table and column schema information (requires Push API datasets)
 
 ### Dataset Information

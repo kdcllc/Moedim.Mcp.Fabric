@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Moedim.Mcp.Fabric.Models;
 using Moedim.Mcp.Fabric.Services;
 using Moedim.Mcp.Fabric.Tools;
+using ModelContextProtocol.Protocol;
 using Xunit;
 
 namespace Moedim.Mcp.Fabric.Tests;
@@ -23,7 +24,8 @@ public class FabricSemanticModelToolsTests
 
         var result = await tools.QuerySemanticModel("EVALUATE ROW('x')", cancellationToken: TestContext.Current.CancellationToken);
 
-        result.Should().Be("ok");
+        result.Content.Should().ContainSingle().Which.Should().BeOfType<TextContentBlock>()
+            .Which.Text.Should().Be("ok");
     }
 
     [Fact]
@@ -77,7 +79,8 @@ public class FabricSemanticModelToolsTests
 
         var result = await tools.GetSemanticModelMetadata(cancellationToken: TestContext.Current.CancellationToken);
 
-        result.Should().Be("Tables");
+        result.Content.Should().ContainSingle().Which.Should().BeOfType<TextContentBlock>()
+            .Which.Text.Should().Be("Tables");
     }
 
     [Fact]
@@ -185,7 +188,9 @@ public class FabricSemanticModelToolsTests
 
         var result = await tools.GetDistinctValues("Sales", "Category", cancellationToken: TestContext.Current.CancellationToken);
 
-        result.Should().Be("Error: bad");
+        result.Content.Should().ContainSingle().Which.Should().BeOfType<TextContentBlock>()
+            .Which.Text.Should().Be("Error: bad");
+        result.IsError.Should().BeTrue();
     }
 
     private sealed class StubService : IFabricSemanticModelService

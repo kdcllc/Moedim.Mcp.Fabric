@@ -186,6 +186,7 @@ The server provides the following tools for interacting with Microsoft Fabric Se
 
 - `query_semantic_model` - Execute DAX queries against semantic models
 - `list_semantic_models` - List all available semantic models in the workspace
+- `list_workspaces` - List Fabric workspaces the signed-in identity can access
 - `get_semantic_model_metadata` - Retrieve table/column schema for a semantic model
 - `get_dataset_details` - Get detailed dataset information
 - `get_dataset_datasources` - List datasources configured for a dataset
