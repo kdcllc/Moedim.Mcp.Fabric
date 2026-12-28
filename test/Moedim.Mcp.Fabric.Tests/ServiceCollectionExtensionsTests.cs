@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Moedim.Mcp.Fabric.Configuration;
 using Moedim.Mcp.Fabric.Extensions;
 using Moedim.Mcp.Fabric.Services;
+using Moedim.Mcp.Fabric.Services.Http;
 using Moedim.Mcp.Fabric.Services.Query;
 using Xunit;
 
@@ -110,5 +111,86 @@ public class ServiceCollectionExtensionsTests
         var action = () => provider.GetRequiredService<IOptions<FabricOptions>>().Value;
 
         action.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void AddFabricSemanticModel_InStdioComposition_ResolvesCachingOutboundCredential()
+    {
+        using var provider = Build();
+
+        var credential = provider.GetRequiredKeyedService<TokenCredential>(FabricHttpClientNames.OutboundCredentialKey);
+
+        credential.Should().BeOfType<CachingTokenCredential>()
+            .And.BeSameAs(provider.GetRequiredService<CachingTokenCredential>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddFabricOnBehalfOf_InEitherCallOrder_ResolvesOnBehalfOfOutboundCredential(bool onBehalfOfFirst)
+    {
+        var configuration = OnBehalfOfConfiguration();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        if (onBehalfOfFirst)
+        {
+            services.AddFabricOnBehalfOf(configuration);
+            services.AddFabricSemanticModel(configuration);
+        }
+        else
+        {
+            services.AddFabricSemanticModel(configuration);
+            services.AddFabricOnBehalfOf(configuration);
+        }
+
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetKeyedServices<TokenCredential>(FabricHttpClientNames.OutboundCredentialKey)
+            .Should().ContainSingle().Which.Should().BeOfType<OnBehalfOfTokenCredential>();
+        provider.GetRequiredKeyedService<TokenCredential>(FabricHttpClientNames.OutboundCredentialKey)
+            .Should().BeOfType<OnBehalfOfTokenCredential>();
+    }
+
+    [Fact]
+    public async Task AddFabricOnBehalfOf_WithOneCredentialSource_PassesStartupValidation()
+    {
+        var services = new ServiceCollection();
+        services.AddFabricOnBehalfOf(OnBehalfOfConfiguration());
+        using var provider = services.BuildServiceProvider();
+
+        var validate = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(TestContext.Current.CancellationToken);
+
+        await validate.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task AddFabricOnBehalfOf_WithTwoCredentialSources_FailsStartupValidation()
+    {
+        var services = new ServiceCollection();
+        services.AddFabricOnBehalfOf(OnBehalfOfConfiguration(("Authentication:UseManagedIdentity", "true")));
+        using var provider = services.BuildServiceProvider();
+
+        var validate = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(TestContext.Current.CancellationToken);
+
+        (await validate.Should().ThrowAsync<OptionsValidationException>())
+            .Which.Failures.Should().ContainSingle().Which.Should().StartWith("Exactly one of").And.Contain("found 2");
+    }
+
+    private static IConfiguration OnBehalfOfConfiguration(params (string Key, string Value)[] settings)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Fabric:WorkspaceId"] = "workspace-1",
+            ["Authentication:Enabled"] = "true",
+            ["Authentication:TenantId"] = TestJwtIssuer.TenantId,
+            ["Authentication:ClientId"] = TestJwtIssuer.ClientId,
+            ["Authentication:ClientSecret"] = "not-a-real-secret"
+        };
+        foreach (var (key, value) in settings)
+        {
+            values[key] = value;
+        }
+
+        return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
     }
 }
