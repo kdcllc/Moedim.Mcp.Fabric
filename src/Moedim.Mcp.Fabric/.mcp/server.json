@@ -1,18 +1,39 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
-  "description": "Microsoft Fabric MCP server, that allows to query against Semantic Models",
-  "name": "io.github.kdcllc/mcp-server",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kdcllc/moedim-mcp-fabric",
+  "description": "Query Microsoft Fabric semantic models (Power BI datasets) with read-only DAX",
   "version": "1.0.0",
   "packages": [
     {
       "registryType": "nuget",
       "identifier": "Moedim.Mcp.Fabric",
       "version": "1.0.0",
+      "runtimeHint": "dnx",
       "transport": {
         "type": "stdio"
       },
-      "packageArguments": [],
-      "environmentVariables": []
+      "environmentVariables": [
+        {
+          "name": "Fabric__WorkspaceId",
+          "description": "Microsoft Fabric workspace ID that contains the semantic models",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "Fabric__DefaultDatasetId",
+          "description": "Dataset ID used when a tool call does not specify one",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "Fabric__QueryEndpoint",
+          "description": "Endpoint used to execute DAX queries",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": ["Arrow", "Json"],
+          "default": "Arrow"
+        }
+      ]
     }
   ]
 }

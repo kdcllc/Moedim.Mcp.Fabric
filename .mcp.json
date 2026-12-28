@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "fabric-semantic-model": {
+      "type": "stdio",
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "${CLAUDE_PROJECT_DIR:-.}/src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj"
+      ],
+      "env": {
+        "Fabric__WorkspaceId": "${FABRIC_WORKSPACE_ID:-your-workspace-id}",
+        "Fabric__DefaultDatasetId": "${FABRIC_DEFAULT_DATASET_ID:-}"
+      }
+    }
+  }
+}

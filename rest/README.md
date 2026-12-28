@@ -29,7 +29,9 @@ The MCP HTTP transport uses **JSON-RPC 2.0** format with Server-Sent Events (SSE
 
 - `Accept: application/json, text/event-stream`
 
-All requests use JSON-RPC 2.0 format (POST or GET):
+The server is stateless and accepts `POST` only. `GET /mcp` returns 405. It listens on localhost and returns 403 for a non-local `Origin` header.
+
+All requests use JSON-RPC 2.0 format:
 {
   "jsonrpc": "2.0",
   "id": 1,
@@ -58,7 +60,7 @@ All requests use JSON-RPC 2.0 format (POST or GET):
 If you prefer command-line testing, use cURL with JSON-RPC format:
 
 ```bash
-# Initialize session (do this first)
+# Initialize
 curl -X POST http://localhost:5000/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
@@ -106,7 +108,7 @@ curl -X POST http://localhost:5000/mcp \
 
 ### Protocol Methods
 
-- `initialize` - Initialize MCP session (required first)
+- `initialize` - Initialize handshake
 - `tools/list` - List all available tools
 
 ### Tool Invocation
@@ -117,9 +119,10 @@ curl -X POST http://localhost:5000/mcp \
 
 Use `tools/call` method with these tool names:
 
+- `list_workspaces` - List accessible workspaces
 - `list_semantic_models` - List all datasets
 - `query_semantic_model` - Execute DAX queries
-- `get_semantic_model_metadata` - Get table/column schema
+- `get_semantic_model_metadata` - Get tables, columns, measures and relationships
 - `get_dataset_details` - Get dataset information
 - `get_dataset_datasources` - List datasources
 - `get_dataset_parameters` - List parameters
@@ -127,6 +130,8 @@ Use `tools/call` method with these tool names:
 - `get_dataset_users` - List users with access
 - `aggregate_data` - Perform aggregations (SUM/AVG/COUNT/MIN/MAX)
 - `get_distinct_values` - Get distinct column values
+
+`list_semantic_models` and the dataset tools accept an optional `workspaceId` argument.
 
 ## Custom Port
 
@@ -149,7 +154,6 @@ Update the `@host` variable in `mcp-server.http` or use the custom port section 
 
 - Ensure you're POST to `/mcp` endpoint (not `/mcp/messages` or `/mcp/tools/...`)
 - Use JSON-RPC 2.0 format with `method` and `params`
-- Try the diagnostic endpoints: `GET /` and `GET /mcp` with Accept: text/event-stream
 
 **Authentication Errors:**
 

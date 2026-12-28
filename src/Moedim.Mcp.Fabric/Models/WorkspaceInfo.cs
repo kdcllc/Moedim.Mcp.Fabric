@@ -19,4 +19,14 @@ public class WorkspaceInfo
     /// Gets or sets the description of the workspace.
     /// </summary>
     public string? Description { get; set; }
+
+    /// <summary>
+    /// Gets or sets the workspace type.
+    /// </summary>
+    public string? Type { get; set; }
+
+    /// <summary>
+    /// Gets or sets the capacity the workspace is assigned to.
+    /// </summary>
+    public string? CapacityId { get; set; }
 }

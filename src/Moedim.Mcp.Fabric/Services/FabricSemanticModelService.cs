@@ -1,8 +1,10 @@
+using System.Net;
 using System.Text.Json;
-using Azure.Core;
-using Azure.Identity;
+using System.Text.RegularExpressions;
 using Moedim.Mcp.Fabric.Configuration;
 using Moedim.Mcp.Fabric.Models;
+using Moedim.Mcp.Fabric.Services.Http;
+using Moedim.Mcp.Fabric.Services.Query;
 using Microsoft.Extensions.Options;
 
 namespace Moedim.Mcp.Fabric.Services;
@@ -10,33 +12,48 @@ namespace Moedim.Mcp.Fabric.Services;
 /// <summary>
 /// Service for querying Fabric Semantic Models via REST API.
 /// Handles DAX query execution, metadata retrieval, and data aggregation.
+/// Authentication is applied by the HTTP client handlers.
 /// </summary>
-public class FabricSemanticModelService : IFabricSemanticModelService
+public partial class FabricSemanticModelService : IFabricSemanticModelService
 {
-    private readonly string _workspaceId;
-    private readonly string? _defaultDatasetId;
+    private const int MetadataRowLimit = 100000;
+    private const int MaxWorkspacePages = 20;
+    private const string NoDatasetError = "Dataset ID not provided and no default dataset configured";
+    private const string InfoViewHint =
+        "INFO.VIEW needs Build permission on the semantic model and the \"Dataset Execute Queries REST API\" tenant setting.";
+    private const string JsonEndpointHint = "Hint: set Fabric:QueryEndpoint=Json for Push or legacy models.";
+
+    private readonly FabricOptions _options;
     private readonly string _apiBaseUrl;
+    private readonly string _fabricApiBaseUrl;
     private readonly IHttpClientFactory _httpClientFactory;
-    private readonly TokenCredential _tokenCredential;
-    private string? _cachedAccessToken;
-    private DateTime _tokenExpiryTime = DateTime.MinValue;
+    private readonly IDaxQueryExecutor _queryExecutor;
 
     /// <summary>
     /// Initializes a new instance of the FabricSemanticModelService.
     /// </summary>
     /// <param name="httpClientFactory">Factory for creating HTTP clients</param>
     /// <param name="options">Fabric configuration options</param>
+    /// <param name="queryExecutor">Executor for the configured query endpoint</param>
+    /// <param name="jsonQueryExecutor">The JSON endpoint executor</param>
     public FabricSemanticModelService(
         IHttpClientFactory httpClientFactory,
-        IOptions<FabricOptions> options)
+        IOptions<FabricOptions> options,
+        IDaxQueryExecutor queryExecutor,
+        JsonDaxQueryExecutor jsonQueryExecutor)
     {
-        _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        ArgumentNullException.ThrowIfNull(httpClientFactory);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(queryExecutor);
+        ArgumentNullException.ThrowIfNull(jsonQueryExecutor);
 
-        var fabricOptions = options.Value;
-        _workspaceId = fabricOptions.WorkspaceId;
-        _defaultDatasetId = fabricOptions.DefaultDatasetId;
-        _apiBaseUrl = fabricOptions.ApiBaseUrl;
-        _tokenCredential = new DefaultAzureCredential();
+        _httpClientFactory = httpClientFactory;
+        _queryExecutor = queryExecutor;
+        _options = options.Value;
+
+        // Absolute URLs built from options, as in the query executors, so the base path is never dropped.
+        _apiBaseUrl = _options.ApiBaseUrl.TrimEnd('/');
+        _fabricApiBaseUrl = _options.FabricApiBaseUrl.TrimEnd('/');
     }
 
     /// <summary>
@@ -45,112 +62,74 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     public async Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(
         string daxQuery,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<QueryResult>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<QueryResult>(NoDatasetError);
 
-            var requestBody = new
-            {
-                queries = new[]
-                {
-                    new { query = daxQuery }
-                },
-                serializerSettings = new
-                {
-                    includeNulls = false
-                }
-            };
-            var jsonContent = JsonSerializer.Serialize(requestBody);
-            var content = new StringContent(jsonContent, System.Text.Encoding.UTF8, "application/json");
+            var execution = await RunQueryAsync(daxQuery, id, workspaceId, _options.MaxRows, cancellationToken);
+            if (execution.Result is not { } result)
+                return Fail<QueryResult>($"Query execution failed: {execution.Error}");
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/executeQueries";
-            var response = await PostAsync(url, content, cancellationToken);
+            result.FormattedText = QueryResultFormatter.Format(result, _options.MaxCellLength);
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<QueryResult>
-                {
-                    Success = false,
-                    Error = $"Query execution failed: {response.StatusCode} - {error}"
-                };
-            }
-
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var result = ParseQueryResult(responseBody);
-
-            return new FabricResponse<QueryResult>
-            {
-                Success = true,
-                Data = result,
-                FormattedText = FormatQueryResult(result)
-            };
+            return Ok(result, result.FormattedText);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<QueryResult>
-            {
-                Success = false,
-                Error = $"Exception executing DAX query: {ex.Message}"
-            };
+            return Fail<QueryResult>($"Exception executing DAX query: {Sanitize(ex.Message)}");
         }
     }
 
     /// <summary>
     /// Gets metadata for a semantic model.
     /// </summary>
-    public async Task<FabricResponse<List<TableMetadata>>> GetSemanticModelMetadataAsync(
+    public async Task<FabricResponse<SemanticModelMetadata>> GetSemanticModelMetadataAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<TableMetadata>>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<SemanticModelMetadata>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/tables";
-            var response = await GetAsync(url, cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
+            string? infoViewError = null;
+            if (_options.QueryEndpoint == FabricQueryEndpoint.Arrow)
             {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<TableMetadata>>
-                {
-                    Success = false,
-                    Error = $"Failed to get metadata: {response.StatusCode} - {error}\nURL: {url}\nDataset ID: {id}"
-                };
+                var (metadata, error) = await GetInfoViewMetadataAsync(id, workspaceId, cancellationToken);
+                if (metadata is not null)
+                    return Ok(metadata, FormatMetadata(metadata));
+
+                infoViewError = error;
             }
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var tables = ParseTableMetadata(responseBody);
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/tables";
+            var (json, tablesError) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+            {
+                return Fail<SemanticModelMetadata>(infoViewError is null
+                    ? $"Failed to get metadata: {tablesError}"
+                    : $"Failed to get metadata. INFO.VIEW query failed: {infoViewError}\nPush tables endpoint failed: {tablesError}\n{InfoViewHint}");
+            }
 
-            return new FabricResponse<List<TableMetadata>>
+            var pushMetadata = new SemanticModelMetadata
             {
-                Success = true,
-                Data = tables,
-                FormattedText = FormatTableMetadata(tables)
+                Id = id,
+                Tables = ParseTableMetadata(json),
+                Source = "PushTables"
             };
+
+            return Ok(pushMetadata, FormatMetadata(pushMetadata));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<TableMetadata>>
-            {
-                Success = false,
-                Error = $"Exception getting metadata: {ex.Message}"
-            };
+            return Fail<SemanticModelMetadata>($"Exception getting metadata: {Sanitize(ex.Message)}");
         }
     }
 
@@ -158,40 +137,23 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// Lists all datasets in the workspace.
     /// </summary>
     public async Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets";
-            var response = await GetAsync(url, cancellationToken);
+            var url = $"{GroupUrl(workspaceId)}/datasets";
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<List<DatasetInfo>>($"Failed to list datasets: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<DatasetInfo>>
-                {
-                    Success = false,
-                    Error = $"Failed to list datasets: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseDatasets(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var datasets = ParseDatasets(responseBody);
-
-            return new FabricResponse<List<DatasetInfo>>
-            {
-                Success = true,
-                Data = datasets,
-                FormattedText = FormatDatasets(datasets)
-            };
+            return Ok(data, FormatDatasets(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<DatasetInfo>>
-            {
-                Success = false,
-                Error = $"Exception listing datasets: {ex.Message}"
-            };
+            return Fail<List<DatasetInfo>>($"Exception listing datasets: {Sanitize(ex.Message)}");
         }
     }
 
@@ -200,48 +162,27 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<DatasetInfo>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<DatasetInfo>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}";
-            var response = await GetAsync(url, cancellationToken);
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}";
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<DatasetInfo>($"Failed to get dataset details: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<DatasetInfo>
-                {
-                    Success = false,
-                    Error = $"Failed to get dataset details: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseDatasetDetails(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var dataset = ParseDatasetDetails(responseBody);
-
-            return new FabricResponse<DatasetInfo>
-            {
-                Success = true,
-                Data = dataset,
-                FormattedText = FormatDatasetDetails(dataset)
-            };
+            return Ok(data, FormatDatasetDetails(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<DatasetInfo>
-            {
-                Success = false,
-                Error = $"Exception getting dataset details: {ex.Message}"
-            };
+            return Fail<DatasetInfo>($"Exception getting dataset details: {Sanitize(ex.Message)}");
         }
     }
 
@@ -250,48 +191,27 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DataSourceInfo>>> GetDatasourcesAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<DataSourceInfo>>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<List<DataSourceInfo>>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/datasources";
-            var response = await GetAsync(url, cancellationToken);
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/datasources";
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<List<DataSourceInfo>>($"Failed to get datasources: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<DataSourceInfo>>
-                {
-                    Success = false,
-                    Error = $"Failed to get datasources: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseDatasources(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var datasources = ParseDatasources(responseBody);
-
-            return new FabricResponse<List<DataSourceInfo>>
-            {
-                Success = true,
-                Data = datasources,
-                FormattedText = FormatDatasources(datasources)
-            };
+            return Ok(data, FormatDatasources(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<DataSourceInfo>>
-            {
-                Success = false,
-                Error = $"Exception getting datasources: {ex.Message}"
-            };
+            return Fail<List<DataSourceInfo>>($"Exception getting datasources: {Sanitize(ex.Message)}");
         }
     }
 
@@ -300,48 +220,27 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetParameter>>> GetDatasetParametersAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<DatasetParameter>>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<List<DatasetParameter>>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/parameters";
-            var response = await GetAsync(url, cancellationToken);
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/parameters";
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<List<DatasetParameter>>($"Failed to get parameters: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<DatasetParameter>>
-                {
-                    Success = false,
-                    Error = $"Failed to get parameters: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseDatasetParameters(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var parameters = ParseDatasetParameters(responseBody);
-
-            return new FabricResponse<List<DatasetParameter>>
-            {
-                Success = true,
-                Data = parameters,
-                FormattedText = FormatDatasetParameters(parameters)
-            };
+            return Ok(data, FormatDatasetParameters(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<DatasetParameter>>
-            {
-                Success = false,
-                Error = $"Exception getting parameters: {ex.Message}"
-            };
+            return Fail<List<DatasetParameter>>($"Exception getting parameters: {Sanitize(ex.Message)}");
         }
     }
 
@@ -350,54 +249,33 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetRefresh>>> GetRefreshHistoryAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         int? top = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<DatasetRefresh>>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<List<DatasetRefresh>>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/refreshes";
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/refreshes";
             if (top.HasValue)
             {
                 url += $"?$top={top.Value}";
             }
 
-            var response = await GetAsync(url, cancellationToken);
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<List<DatasetRefresh>>($"Failed to get refresh history: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<DatasetRefresh>>
-                {
-                    Success = false,
-                    Error = $"Failed to get refresh history: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseRefreshHistory(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var refreshes = ParseRefreshHistory(responseBody);
-
-            return new FabricResponse<List<DatasetRefresh>>
-            {
-                Success = true,
-                Data = refreshes,
-                FormattedText = FormatRefreshHistory(refreshes)
-            };
+            return Ok(data, FormatRefreshHistory(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<DatasetRefresh>>
-            {
-                Success = false,
-                Error = $"Exception getting refresh history: {ex.Message}"
-            };
+            return Fail<List<DatasetRefresh>>($"Exception getting refresh history: {Sanitize(ex.Message)}");
         }
     }
 
@@ -406,48 +284,27 @@ public class FabricSemanticModelService : IFabricSemanticModelService
     /// </summary>
     public async Task<FabricResponse<List<DatasetUserAccess>>> GetDatasetUsersAsync(
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var id = datasetId ?? _defaultDatasetId;
+            var id = datasetId ?? _options.DefaultDatasetId;
             if (string.IsNullOrEmpty(id))
-                return new FabricResponse<List<DatasetUserAccess>>
-                {
-                    Success = false,
-                    Error = "Dataset ID not provided and no default dataset configured"
-                };
+                return Fail<List<DatasetUserAccess>>(NoDatasetError);
 
-            var url = $"{_apiBaseUrl}/groups/{_workspaceId}/datasets/{id}/users";
-            var response = await GetAsync(url, cancellationToken);
+            var url = $"{GroupUrl(workspaceId)}/datasets/{id}/users";
+            var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
+            if (json is null)
+                return Fail<List<DatasetUserAccess>>($"Failed to get dataset users: {error}");
 
-            if (!response.IsSuccessStatusCode)
-            {
-                var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new FabricResponse<List<DatasetUserAccess>>
-                {
-                    Success = false,
-                    Error = $"Failed to get dataset users: {response.StatusCode} - {error}"
-                };
-            }
+            var data = ParseDatasetUsers(json);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            var users = ParseDatasetUsers(responseBody);
-
-            return new FabricResponse<List<DatasetUserAccess>>
-            {
-                Success = true,
-                Data = users,
-                FormattedText = FormatDatasetUsers(users)
-            };
+            return Ok(data, FormatDatasetUsers(data));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<List<DatasetUserAccess>>
-            {
-                Success = false,
-                Error = $"Exception getting dataset users: {ex.Message}"
-            };
+            return Fail<List<DatasetUserAccess>>($"Exception getting dataset users: {Sanitize(ex.Message)}");
         }
     }
 
@@ -459,56 +316,51 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         string columnName,
         string aggregationFunction,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var aggregationFunc = aggregationFunction.ToUpper();
-            var daxQuery = aggregationFunc switch
+            var function = aggregationFunction.ToUpperInvariant();
+            var daxQuery = function switch
             {
-                "SUM" => $"EVALUATE ROW(\"Total\", SUM('{tableName}'[{columnName}]))",
-                "COUNT" => $"EVALUATE ROW(\"Count\", COUNT('{tableName}'[{columnName}]))",
-                "AVERAGE" or "AVG" => $"EVALUATE ROW(\"Average\", AVERAGE('{tableName}'[{columnName}]))",
-                "MIN" => $"EVALUATE ROW(\"Min\", MIN('{tableName}'[{columnName}]))",
-                "MAX" => $"EVALUATE ROW(\"Max\", MAX('{tableName}'[{columnName}]))",
-                _ => throw new ArgumentException($"Unsupported aggregation function: {aggregationFunction}")
+                "SUM" => $"EVALUATE ROW(\"Total\", SUM({DaxIdentifier.Column(tableName, columnName)}))",
+                "COUNT" => $"EVALUATE ROW(\"Count\", COUNT({DaxIdentifier.Column(tableName, columnName)}))",
+                "AVERAGE" or "AVG" => $"EVALUATE ROW(\"Average\", AVERAGE({DaxIdentifier.Column(tableName, columnName)}))",
+                "MIN" => $"EVALUATE ROW(\"Min\", MIN({DaxIdentifier.Column(tableName, columnName)}))",
+                "MAX" => $"EVALUATE ROW(\"Max\", MAX({DaxIdentifier.Column(tableName, columnName)}))",
+                _ => null
             };
 
-            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken);
-
-            if (!queryResponse.Success || queryResponse.Data?.Rows.Count == 0)
+            if (daxQuery is null)
             {
-                return new FabricResponse<AggregationResult>
-                {
-                    Success = false,
-                    Error = queryResponse.Error ?? "No results from aggregation"
-                };
+                return Fail<AggregationResult>(Sanitize(
+                    $"Unsupported aggregation function: {aggregationFunction}. Valid functions: SUM, COUNT, AVERAGE, AVG, MIN, MAX"));
             }
 
-            // Get the first value from the first row (aggregation returns single value)
-            var resultValue = queryResponse.Data?.Rows[0].Values.FirstOrDefault();
+            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, workspaceId, cancellationToken);
 
-            return new FabricResponse<AggregationResult>
-            {
-                Success = true,
-                Data = new AggregationResult
+            if (!queryResponse.Success || queryResponse.Data is not { Rows.Count: > 0 } data)
+                return Fail<AggregationResult>(queryResponse.Error ?? "No results from aggregation");
+
+            // Aggregation returns a single value
+            var value = data.Rows[0].Values.FirstOrDefault();
+            var text = $"{function}({tableName}.{columnName}) = {QueryResultFormatter.Cell(value, _options.MaxCellLength)}";
+
+            return Ok(
+                new AggregationResult
                 {
                     TableName = tableName,
                     ColumnName = columnName,
-                    AggregationFunction = aggregationFunc,
-                    Result = resultValue,
-                    FormattedText = $"{aggregationFunc}({tableName}.{columnName}) = {resultValue}"
+                    AggregationFunction = function,
+                    Result = value,
+                    FormattedText = text
                 },
-                FormattedText = $"{aggregationFunc}({tableName}.{columnName}) = {resultValue}"
-            };
+                text);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<AggregationResult>
-            {
-                Success = false,
-                Error = $"Exception during aggregation: {ex.Message}"
-            };
+            return Fail<AggregationResult>($"Exception during aggregation: {Sanitize(ex.Message)}");
         }
     }
 
@@ -519,179 +371,280 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         string tableName,
         string columnName,
         string? datasetId = null,
+        string? workspaceId = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var daxQuery = $"EVALUATE DISTINCT('{tableName}'[{columnName}])";
-            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, cancellationToken);
+            var daxQuery = $"EVALUATE DISTINCT({DaxIdentifier.Column(tableName, columnName)})";
+            var queryResponse = await ExecuteDAXQueryAsync(daxQuery, datasetId, workspaceId, cancellationToken);
 
-            if (!queryResponse.Success || queryResponse.Data == null)
-            {
-                return new FabricResponse<DistinctValuesResult>
-                {
-                    Success = false,
-                    Error = queryResponse.Error ?? "Failed to get distinct values"
-                };
-            }
+            if (!queryResponse.Success || queryResponse.Data is not { } data)
+                return Fail<DistinctValuesResult>(queryResponse.Error ?? "Failed to get distinct values");
 
-            // Extract all values from the row dictionaries
-            var values = queryResponse.Data.Rows
-                .SelectMany(row => row.Values)
-                .ToList();
+            var values = data.Rows.SelectMany(row => row.Values).ToList();
+            var text = QueryResultFormatter.FormatValues(
+                $"{tableName}.{columnName}", values, data.Truncated, _options.MaxCellLength);
 
-            return new FabricResponse<DistinctValuesResult>
-            {
-                Success = true,
-                Data = new DistinctValuesResult
+            return Ok(
+                new DistinctValuesResult
                 {
                     TableName = tableName,
                     ColumnName = columnName,
                     Values = values,
-                    FormattedText = FormatDistinctValues(tableName, columnName, values)
+                    FormattedText = text,
+                    Truncated = data.Truncated,
+                    RowLimit = data.RowLimit
                 },
-                FormattedText = FormatDistinctValues(tableName, columnName, values)
-            };
+                text);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new FabricResponse<DistinctValuesResult>
+            return Fail<DistinctValuesResult>($"Exception getting distinct values: {Sanitize(ex.Message)}");
+        }
+    }
+
+    /// <summary>
+    /// Lists the workspaces visible to the signed-in identity.
+    /// </summary>
+    public async Task<FabricResponse<List<WorkspaceInfo>>> ListWorkspacesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var workspaces = new List<WorkspaceInfo>();
+            var url = $"{_fabricApiBaseUrl}/workspaces";
+
+            for (var page = 0; page < MaxWorkspacePages && url is not null; page++)
             {
-                Success = false,
-                Error = $"Exception getting distinct values: {ex.Message}"
-            };
+                var (json, error) = await GetStringAsync(FabricHttpClientNames.FabricCore, url, cancellationToken);
+                if (json is null)
+                    return Fail<List<WorkspaceInfo>>($"Failed to list workspaces: {error}");
+
+                url = ParseWorkspacePage(json, workspaces);
+            }
+
+            var text = FormatWorkspaces(workspaces);
+            if (url is not null)
+                text += $"\n[truncated: stopped after {MaxWorkspacePages} pages]";
+
+            return Ok(workspaces, text);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Fail<List<WorkspaceInfo>>($"Exception listing workspaces: {Sanitize(ex.Message)}");
         }
     }
 
     // Private helper methods
 
-    private async Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken)
+    private static FabricResponse<T> Ok<T>(T data, string formattedText)
+        where T : class
+        => new() { Success = true, Data = data, FormattedText = formattedText };
+
+    // Callers sanitize any service or exception text before composing the message.
+    private static FabricResponse<T> Fail<T>(string error)
+        where T : class
+        => new() { Success = false, Error = error };
+
+    private static string Sanitize(string raw) => DaxErrorSanitizer.Sanitize(raw);
+
+    private string GroupUrl(string? workspaceId) => $"{_apiBaseUrl}/groups/{workspaceId ?? _options.WorkspaceId}";
+
+    private async Task<(string? Json, string? Error)> GetStringAsync(
+        string clientName,
+        string url,
+        CancellationToken cancellationToken)
     {
-        var client = _httpClientFactory.CreateClient("FabricAPI");
-        await SetAuthorizationHeaderAsync(client, cancellationToken);
-        return await client.GetAsync(url, cancellationToken);
-    }
-
-    private async Task<HttpResponseMessage> PostAsync(string url, HttpContent content, CancellationToken cancellationToken)
-    {
-        var client = _httpClientFactory.CreateClient("FabricAPI");
-        await SetAuthorizationHeaderAsync(client, cancellationToken);
-        return await client.PostAsync(url, content, cancellationToken);
-    }
-
-    private async Task SetAuthorizationHeaderAsync(HttpClient client, CancellationToken cancellationToken)
-    {
-        if (DateTime.UtcNow < _tokenExpiryTime && !string.IsNullOrEmpty(_cachedAccessToken))
-        {
-            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _cachedAccessToken);
-            return;
-        }
-
-        var token = await _tokenCredential.GetTokenAsync(
-            new Azure.Core.TokenRequestContext(new[] { "https://analysis.windows.net/powerbi/api/.default" }),
-            cancellationToken);
-
-        _cachedAccessToken = token.Token;
-        _tokenExpiryTime = token.ExpiresOn.UtcDateTime;
-        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Token);
-    }
-
-    private QueryResult ParseQueryResult(string json)
-    {
-        var result = new QueryResult();
         try
         {
-            using (JsonDocument doc = JsonDocument.Parse(json))
-            {
-                var root = doc.RootElement;
-                if (root.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var resultItem in results.EnumerateArray())
-                    {
-                        if (resultItem.TryGetProperty("tables", out var tables) && tables.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var table in tables.EnumerateArray())
-                            {
-                                if (table.TryGetProperty("columns", out var columns))
-                                {
-                                    foreach (var col in columns.EnumerateArray())
-                                    {
-                                        if (col.TryGetProperty("name", out var name))
-                                        {
-                                            result.Columns.Add(name.GetString() ?? string.Empty);
-                                        }
-                                    }
-                                }
+            var client = _httpClientFactory.CreateClient(clientName);
+            using var response = await client.GetAsync(url, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
 
-                                if (table.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array)
-                                {
-                                    foreach (var row in rows.EnumerateArray())
-                                    {
-                                        var rowDict = new Dictionary<string, object?>();
+            if (response.IsSuccessStatusCode)
+                return (body, null);
 
-                                        if (row.ValueKind == JsonValueKind.Object)
-                                        {
-                                            foreach (var prop in row.EnumerateObject())
-                                            {
-                                                rowDict[prop.Name] = ConvertElement(prop.Value);
-                                            }
-
-                                            if (result.Columns.Count == 0 && rowDict.Count > 0)
-                                            {
-                                                result.Columns.AddRange(rowDict.Keys);
-                                            }
-                                        }
-                                        else if (row.ValueKind == JsonValueKind.Array)
-                                        {
-                                            var values = row
-                                                .EnumerateArray()
-                                                .Select(ConvertElement)
-                                                .ToList();
-
-                                            if (result.Columns.Count < values.Count)
-                                            {
-                                                for (var i = result.Columns.Count; i < values.Count; i++)
-                                                {
-                                                    result.Columns.Add($"Column{i + 1}");
-                                                }
-                                            }
-
-                                            for (var i = 0; i < values.Count; i++)
-                                            {
-                                                rowDict[result.Columns[i]] = values[i];
-                                            }
-                                        }
-
-                                        if (rowDict.Count > 0)
-                                        {
-                                            result.Rows.Add(rowDict);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            return (null, string.IsNullOrWhiteSpace(body)
+                ? response.StatusCode.ToString()
+                : $"{response.StatusCode} - {Sanitize(body)}");
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Parse error - return empty result
+            return (null, Sanitize(ex.Message));
         }
-        return result;
     }
 
-    private static object? ConvertElement(JsonElement element)
+    private async Task<(QueryResult? Result, string? Error)> RunQueryAsync(
+        string daxQuery,
+        string datasetId,
+        string? workspaceId,
+        int rowLimit,
+        CancellationToken cancellationToken)
     {
-        return element.ValueKind switch
+        var execution = await _queryExecutor.ExecuteAsync(
+            new DaxExecutionRequest(workspaceId ?? _options.WorkspaceId, datasetId, daxQuery, rowLimit),
+            cancellationToken);
+
+        if (execution.Success)
+            return (execution.Result ?? new QueryResult { RowLimit = rowLimit }, null);
+
+        var error = Sanitize(execution.Error ?? string.Empty);
+        if (execution.StatusCode is { } status && status is < 200 or >= 300)
+            error = $"{(HttpStatusCode)status} - {error}";
+
+        if (_options.QueryEndpoint == FabricQueryEndpoint.Arrow && UnsupportedModelPattern().IsMatch(error))
+            error = $"{error}\n{JsonEndpointHint}";
+
+        return (null, error);
+    }
+
+    [GeneratedRegex(
+        @"\b1103\b|compatibility level|^(?=.*(not supported|unsupported))(?=.*\b(push|csv)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex UnsupportedModelPattern();
+
+    private async Task<(SemanticModelMetadata? Metadata, string? Error)> GetInfoViewMetadataAsync(
+        string datasetId,
+        string? workspaceId,
+        CancellationToken cancellationToken)
+    {
+        var metadata = new SemanticModelMetadata { Id = datasetId, Source = "InfoView" };
+
+        async Task<(List<Dictionary<string, object?>>? Rows, string? Error)> ReadAsync(string view)
         {
-            JsonValueKind.Number => element.TryGetInt64(out var longVal) ? longVal : element.GetDecimal(),
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null,
-            _ => element.GetRawText()
-        };
+            var (result, error) = await RunQueryAsync(
+                $"EVALUATE {view}()", datasetId, workspaceId, MetadataRowLimit, cancellationToken);
+
+            if (result is null)
+                return (null, error);
+
+            if (result.Truncated)
+                metadata.Warnings.Add($"{view} was truncated at {MetadataRowLimit} rows");
+
+            return (result.Rows.Select(NormalizeRow).ToList(), null);
+        }
+
+        async Task<List<Dictionary<string, object?>>> ReadOptionalAsync(string view)
+        {
+            var (rows, error) = await ReadAsync(view);
+            if (rows is null)
+                metadata.Warnings.Add($"{view} failed: {error}");
+
+            return rows ?? [];
+        }
+
+        var (tableRows, tablesError) = await ReadAsync("INFO.VIEW.TABLES");
+        if (tableRows is null)
+            return (null, tablesError);
+
+        metadata.Tables = tableRows
+            .Select(row => new TableMetadata
+            {
+                Name = Text(row, "Name"),
+                Description = Text(row, "Description"),
+                IsHidden = Flag(row, "IsHidden")
+            })
+            .ToList();
+
+        foreach (var row in await ReadOptionalAsync("INFO.VIEW.COLUMNS"))
+        {
+            var tableName = Text(row, "Table");
+            metadata.Tables
+                .Find(t => string.Equals(t.Name, tableName, StringComparison.OrdinalIgnoreCase))
+                ?.Columns.Add(new ColumnMetadata
+                {
+                    Name = Text(row, "Name"),
+                    DataType = Text(row, "DataType"),
+                    Description = Text(row, "Description"),
+                    IsHidden = Flag(row, "IsHidden")
+                });
+        }
+
+        metadata.Measures = (await ReadOptionalAsync("INFO.VIEW.MEASURES"))
+            .Select(row => new MeasureMetadata
+            {
+                Name = Text(row, "Name"),
+                TableName = Text(row, "Table"),
+                Description = Text(row, "Description"),
+                DataType = Text(row, "DataType"),
+                FormatString = Text(row, "FormatString"),
+                DisplayFolder = Text(row, "DisplayFolder"),
+                Expression = Text(row, "Expression")
+            })
+            .ToList();
+
+        metadata.Relationships = (await ReadOptionalAsync("INFO.VIEW.RELATIONSHIPS"))
+            .Select(row => new RelationshipMetadata
+            {
+                FromTable = Text(row, "FromTable"),
+                FromColumn = Text(row, "FromColumn"),
+                ToTable = Text(row, "ToTable"),
+                ToColumn = Text(row, "ToColumn"),
+                IsActive = Flag(row, "IsActive"),
+                CrossFilteringBehavior = Text(row, "CrossFilteringBehavior"),
+                Cardinality = Text(row, "FromCardinality") is { } from && Text(row, "ToCardinality") is { } to
+                    ? $"{from}:{to}"
+                    : null
+            })
+            .ToList();
+
+        return (metadata, null);
+    }
+
+    // Column names arrive as "[Name]" or "Table[Name]"; key them by the bare name.
+    private static Dictionary<string, object?> NormalizeRow(Dictionary<string, object?> row)
+    {
+        var normalized = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in row)
+        {
+            var open = key.IndexOf('[', StringComparison.Ordinal);
+            normalized[open >= 0 && key.EndsWith(']') ? key[(open + 1)..^1] : key] = value;
+        }
+
+        return normalized;
+    }
+
+    private static string? Text(Dictionary<string, object?> row, string name)
+        => row.GetValueOrDefault(name)?.ToString() is { Length: > 0 } text ? text : null;
+
+    private static bool Flag(Dictionary<string, object?> row, string name)
+        => bool.TryParse(Text(row, name), out var flag) && flag;
+
+    private static string? JsonText(JsonElement root, string name)
+        => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
+            ? text
+            : null;
+
+    private string? ParseWorkspacePage(string json, List<WorkspaceInfo> workspaces)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+
+        foreach (var item in root.GetProperty("value").EnumerateArray())
+        {
+            workspaces.Add(new WorkspaceInfo
+            {
+                Id = JsonText(item, "id"),
+                Name = JsonText(item, "displayName"),
+                Description = JsonText(item, "description"),
+                Type = JsonText(item, "type"),
+                CapacityId = JsonText(item, "capacityId")
+            });
+        }
+
+        // The bearer token follows the request, so a continuation URI is only used on the configured host.
+        var baseUri = new Uri(_fabricApiBaseUrl);
+        if (Uri.TryCreate(JsonText(root, "continuationUri"), UriKind.Absolute, out var next)
+            && next.Scheme == baseUri.Scheme
+            && next.Authority == baseUri.Authority)
+        {
+            return next.AbsoluteUri;
+        }
+
+        return JsonText(root, "continuationToken") is { } token
+            ? $"{_fabricApiBaseUrl}/workspaces?continuationToken={Uri.EscapeDataString(Uri.UnescapeDataString(token))}"
+            : null;
     }
 
     private List<TableMetadata> ParseTableMetadata(string json)
@@ -770,32 +723,64 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         return datasets;
     }
 
-    private string FormatQueryResult(QueryResult result)
-    {
-        if (result.Rows.Count == 0)
-            return "No results";
+    // Model and workspace text can be written by anyone with edit rights, so it is delimited as data.
+    private static string Delimit(IEnumerable<string> lines)
+        => string.Join("\n", lines.Prepend("<<<FABRIC_DATA (untrusted)").Append("FABRIC_DATA>>>"));
 
-        var lines = new List<string> { string.Join(" | ", result.Columns) };
-        foreach (var row in result.Rows)
+    private string Cell(object? value) => QueryResultFormatter.Cell(value, _options.MaxCellLength);
+
+    private string FormatWorkspaces(List<WorkspaceInfo> workspaces)
+    {
+        if (workspaces.Count == 0)
+            return "No workspaces found";
+
+        return Delimit(workspaces.Select(w =>
         {
-            var values = result.Columns.Select(col => row.TryGetValue(col, out var val) ? val?.ToString() ?? "" : "");
-            lines.Add(string.Join(" | ", values));
-        }
-        return string.Join("\n", lines);
+            var description = string.IsNullOrWhiteSpace(w.Description) ? "" : $" - {Cell(w.Description)}";
+            return $"• {Cell(w.Name)} (ID: {Cell(w.Id)}, Type: {Cell(w.Type ?? "n/a")}, Capacity: {Cell(w.CapacityId ?? "n/a")}){description}";
+        }));
     }
 
-    private string FormatTableMetadata(List<TableMetadata> tables)
+    private string FormatMetadata(SemanticModelMetadata metadata)
     {
+        static string Hidden(bool hidden) => hidden ? " [hidden]" : "";
+        string Note(string? text) => text is null ? "" : $" - {Cell(text)}";
+
         var lines = new List<string>();
-        foreach (var table in tables)
+        foreach (var table in metadata.Tables)
         {
-            lines.Add($"Table: {table.DisplayName ?? table.Name}");
+            lines.Add($"Table: {Cell(table.DisplayName ?? table.Name)}{Hidden(table.IsHidden)}{Note(table.Description)}");
             foreach (var col in table.Columns)
             {
-                lines.Add($"  - {col.DisplayName ?? col.Name} ({col.DataType})");
+                lines.Add($"  - {Cell(col.DisplayName ?? col.Name)} ({Cell(col.DataType)}){Hidden(col.IsHidden)}{Note(col.Description)}");
             }
         }
-        return string.Join("\n", lines);
+
+        if (metadata.Measures.Count > 0)
+        {
+            lines.Add("Measures:");
+            foreach (var measure in metadata.Measures)
+            {
+                lines.Add($"  - {Cell(measure.TableName)}.{Cell(measure.Name)} ({Cell(measure.DataType)}){Note(measure.Description)}");
+                if (measure.FormatString is not null)
+                    lines.Add($"    Format: {Cell(measure.FormatString)}");
+                if (measure.DisplayFolder is not null)
+                    lines.Add($"    Folder: {Cell(measure.DisplayFolder)}");
+                if (measure.Expression is not null)
+                    lines.Add($"    Expression: {Cell(measure.Expression)}");
+            }
+        }
+
+        if (metadata.Relationships.Count > 0)
+        {
+            lines.Add("Relationships:");
+            lines.AddRange(metadata.Relationships.Select(r =>
+                $"  - {Cell(r.FromTable)}.{Cell(r.FromColumn)} -> {Cell(r.ToTable)}.{Cell(r.ToColumn)} (cardinality: {Cell(r.Cardinality ?? "n/a")}, cross filter: {Cell(r.CrossFilteringBehavior ?? "n/a")}, {(r.IsActive ? "active" : "inactive")})"));
+        }
+
+        lines.AddRange(metadata.Warnings.Select(warning => $"Warning: {Cell(warning)}"));
+
+        return Delimit(lines);
     }
 
     private string FormatDatasets(List<DatasetInfo> datasets)
@@ -890,12 +875,6 @@ public class FabricSemanticModelService : IFabricSemanticModelService
         }
 
         return string.Join("\n", lines);
-    }
-
-    private string FormatDistinctValues(string tableName, string columnName, List<object?> values)
-    {
-        var valueStrings = values.Select(v => v?.ToString() ?? "NULL");
-        return $"{tableName}.{columnName}: {string.Join(", ", valueStrings)}";
     }
 
     private List<DataSourceInfo> ParseDatasources(string json)

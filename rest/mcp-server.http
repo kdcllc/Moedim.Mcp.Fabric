@@ -2,19 +2,8 @@
 @host = http://localhost:5000
 @endpoint = {{host}}/mcp
 
-### Health Check / Root Endpoint
-# Test if the server is responding at all
-GET {{host}}/
-Accept: application/json
-
-### MCP SSE Endpoint
-# MCP HTTP transport - SSE endpoint for receiving server messages
-# This should be the primary endpoint registered by MapMcp("/mcp")
-GET {{endpoint}}
-Accept: text/event-stream
-
 ### Initialize MCP Session
-# Initialize the MCP connection via POST to the SSE endpoint
+# The server is stateless; all requests are POSTed to the MCP endpoint
 POST {{endpoint}}
 Content-Type: application/json
 Accept: application/json, text/event-stream
@@ -81,8 +70,25 @@ Accept: application/json, text/event-stream
   }
 }
 
+### List Workspaces
+# List workspaces the signed-in identity can access
+POST {{endpoint}}
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "method": "tools/call",
+  "params": {
+    "name": "list_workspaces",
+    "arguments": {}
+  }
+}
+
 ### Get Semantic Model Metadata
-# Retrieve table/column schema for a semantic model
+# Retrieve tables, columns, measures and relationships.
+# Dataset tools also accept an optional "workspaceId" argument.
 POST {{endpoint}}
 Content-Type: application/json
 Accept: application/json, text/event-stream

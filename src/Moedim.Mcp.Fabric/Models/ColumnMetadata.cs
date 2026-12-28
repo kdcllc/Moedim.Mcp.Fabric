@@ -19,4 +19,14 @@ public class ColumnMetadata
     /// Gets or sets the data type of the column.
     /// </summary>
     public string? DataType { get; set; }
+
+    /// <summary>
+    /// Gets or sets the description.
+    /// </summary>
+    public string? Description { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the item is hidden.
+    /// </summary>
+    public bool IsHidden { get; set; }
 }

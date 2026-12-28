@@ -24,4 +24,24 @@ public class SemanticModelMetadata
     /// Gets or sets the list of tables in the semantic model.
     /// </summary>
     public List<TableMetadata> Tables { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets the measures in the semantic model.
+    /// </summary>
+    public List<MeasureMetadata> Measures { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets the relationships in the semantic model.
+    /// </summary>
+    public List<RelationshipMetadata> Relationships { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets the metadata source: "InfoView" or "PushTables".
+    /// </summary>
+    public string Source { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets warnings raised while reading metadata.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
 }
