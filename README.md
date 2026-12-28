@@ -21,11 +21,12 @@ If you like or are using this project to learn or start your solution, please gi
 
 ## Features
 
-- **Semantic Model Discovery**: List workspaces, datasets, tables, and columns exposed via Fabric APIs.
+- **Semantic Model Discovery**: List workspaces and datasets, and read tables, columns, measures and relationships.
 - **DAX Execution**: Run DAX queries against Fabric semantic models with optional dataset overrides.
 - **Aggregations & Distincts**: Built-in helpers for SUM/AVG/COUNT/MIN/MAX and distinct values.
-- **Typed Responses**: Structured models for query results, metadata, and formatted text outputs.
-- **MCP-Ready Tools**: Five MCP tools with full metadata/description attributes for better LLM guidance.
+- **Typed Responses**: Structured content plus formatted text for queries, metadata, and distinct values.
+- **Bounded Output**: Row and cell limits with truncation notices, and escaped DAX identifiers.
+- **MCP-Ready Tools**: Eleven read-only MCP tools with full metadata/description attributes for better LLM guidance.
 
 ## Quick Start
 
@@ -42,7 +43,26 @@ Provide configuration via appsettings.json or environment variables:
 - `Fabric:WorkspaceId` *(required)*
 - `Fabric:DefaultDatasetId` *(optional)*
 - `Fabric:ApiBaseUrl` (default: `https://api.powerbi.com/v1.0/myorg`)
-- `Fabric:HttpTimeoutSeconds` (default: `30`)
+- `Fabric:FabricApiBaseUrl` (default: `https://api.fabric.microsoft.com/v1`)
+- `Fabric:QueryEndpoint` (`Arrow` or `Json`, default: `Arrow`)
+- `Fabric:MaxRows` (default: `500`, range: 1-100000)
+- `Fabric:MaxCellLength` (default: `500`, range: 16-100000)
+- `Fabric:QueryTimeoutSeconds` (default: `120`, range: 1-3600)
+- `Fabric:HttpTimeoutSeconds` *(deprecated)*: still validated (1-300) but no longer applied; use `Fabric:QueryTimeoutSeconds`
+
+Use a double underscore in environment variable names, for example `Fabric__MaxRows`.
+
+`Arrow` runs queries through the Power BI `executeDaxQueries` endpoint. Set `Json` to use `executeQueries`, for example for Push or legacy models.
+
+### Authentication and Permissions
+
+The server authenticates with `DefaultAzureCredential` (for example, after `az login`). The signed-in identity needs:
+
+- Read and Build permission on the semantic models it queries.
+- The tenant setting **Dataset Execute Queries REST API** enabled.
+- `Workspace.Read.All` for `list_workspaces`.
+
+Measure expressions in metadata may require write permission on the model. Without it, the rest of the metadata is still returned where the service allows.
 
 ### Transport Modes
 
@@ -114,7 +134,7 @@ export Fabric__DefaultDatasetId="optional-default-dataset-id"
 
 #### HTTP Mode
 
-Use HTTP transport for stateless deployment or container environments:
+Use HTTP transport for a stateless endpoint on the local machine:
 
 ```bash
 # Default port 5000
@@ -137,6 +157,8 @@ Or configure in your MCP client:
 }
 ```
 
+The HTTP endpoint listens on localhost only and has no authentication of its own. A request whose `Origin` header is not `localhost`, `127.0.0.1` or `[::1]` is rejected with 403. Because of the localhost binding, publishing a container port does not expose the server.
+
 For complete details on command-line options and environment variables, run:
 
 ```bash
@@ -147,14 +169,16 @@ Or see [QUICKSTART.md](src/Moedim.Mcp.Fabric/QUICKSTART.md).
 
 ## Available MCP Tools
 
-The server exposes 10 powerful tools for interacting with Microsoft Fabric semantic models:
+The server exposes 11 tools for interacting with Microsoft Fabric semantic models. All are annotated read-only and idempotent. `list_semantic_models` and every dataset tool accept an optional `workspaceId`, and dataset tools accept an optional `datasetId`.
+
+`query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` return structured content as well as text.
 
 ### Data Query & Exploration
 
 - **`query_semantic_model`** — Execute ad-hoc DAX queries against semantic models with optional dataset override
 - **`list_semantic_models`** — Enumerate all datasets in the configured Fabric workspace
 - **`list_workspaces`** — List the Fabric workspaces the signed-in identity can access
-- **`get_semantic_model_metadata`** — Retrieve table and column schema information (requires Push API datasets)
+- **`get_semantic_model_metadata`** — Retrieve tables, columns, measures and relationships
 
 ### Dataset Information
 
@@ -167,7 +191,15 @@ The server exposes 10 powerful tools for interacting with Microsoft Fabric seman
 ### Data Aggregation
 
 - **`aggregate_data`** — Perform aggregation operations (SUM, AVG, COUNT, MIN, MAX) on columns
-- **`get_distinct_values`** — Retrieve all unique values from a specified column
+- **`get_distinct_values`** — Retrieve unique values from a specified column, up to `Fabric:MaxRows`
+
+### Metadata
+
+With the default `Arrow` endpoint, metadata comes from the DAX `INFO.VIEW.*` functions, so the model does not have to be a Push dataset. If the tables query fails, or `Fabric:QueryEndpoint` is `Json`, the tool uses the REST `/tables` endpoint, which covers Push datasets only. A failed columns, measures or relationships query is reported as a warning.
+
+### Output Limits
+
+Query and distinct-value results keep at most `Fabric:MaxRows` rows, and text output says when rows were omitted. Structured query and distinct-value results also carry `truncated` and `rowLimit`. `Fabric:MaxCellLength` shortens values in the text output, not in the structured content. Query, distinct-value, metadata and workspace listings are wrapped in `<<<FABRIC_DATA (untrusted)` markers so that model text is treated as data.
 
 ## Local Development
 

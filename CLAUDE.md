@@ -25,10 +25,12 @@ public async Task<string> ToolMethod(
 ```
 
 **Key rules**:
-- Tools ALWAYS return `string` (formatted text for AI consumption)
+- Tools return `string` (formatted text for AI consumption), except the three data tools below
+- **Exception** (goal `fabric-mcp-2027-modernization`, Q&A row 5): `query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` return `CallToolResult` with structured content (`UseStructuredContent = true`) plus a text rendering. Errors set `IsError = true` with `Error: ...` text; exceptions other than cancellation never escape
+- Every tool is annotated `ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false`; the server has no write operations
 - Use `[Description]` attributes on both methods and parameters for LLM guidance
 - Service layer returns `FabricResponse<T>` with `Success`, `Data`, `Error`, and `FormattedText` properties
-- Optional `datasetId` parameter defaults to configured `DefaultDatasetId`
+- Optional `datasetId` parameter defaults to configured `DefaultDatasetId`; optional `workspaceId` defaults to `WorkspaceId`
 
 ### 2. Response Pattern
 
@@ -50,7 +52,8 @@ This pattern separates structured data (`Data`) from AI-friendly text (`Formatte
 Configuration is validated at startup using [FabricOptions](src/Moedim.Mcp.Fabric/Configuration/FabricOptions.cs):
 - **Required**: `Fabric:WorkspaceId` - Must be set via appsettings.json or environment variables
 - **Optional**: `Fabric:DefaultDatasetId` - Can be overridden per-query
-- **Authentication**: Uses `DefaultAzureCredential` (Azure CLI, Managed Identity, VS Code, etc.)
+- **Authentication**: One singleton `DefaultAzureCredential` (Azure CLI, Managed Identity, VS Code, etc.) behind `CachingTokenCredential`. `FabricAuthHandler` adds tokens per HTTP client (Power BI and Fabric audiences); services do not set authorization headers
+- **Query endpoint**: `Fabric:QueryEndpoint` = `Arrow` (default) or `Json`
 
 **Setup reference**: See [QUICKSTART.md](src/Moedim.Mcp.Fabric/QUICKSTART.md)
 
@@ -83,14 +86,14 @@ public async Task ExecuteDAXQueryAsync_WithValidResponse_ReturnsParsedResult()
     var handler = new StubHttpMessageHandler(CreateJsonResponse(SampleQueryResultJson()));
     var service = CreateService(handler);
 
-    var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')");
+    var response = await service.ExecuteDAXQueryAsync("EVALUATE ROW('Total')", cancellationToken: TestContext.Current.CancellationToken);
 
     response.Success.Should().BeTrue();
     response.Data.Should().NotBeNull();
 }
 ```
 
-Use `FluentAssertions` for test assertions and stub HTTP handlers for service tests.
+Tests run on xUnit v3 with Microsoft Testing Platform (see [global.json](global.json)). Use `AwesomeAssertions` for test assertions and stub HTTP handlers for service tests; no mocking library is referenced.
 
 ## Development Workflows
 
@@ -107,10 +110,10 @@ The server outputs to **stderr** for MCP protocol compliance (see [Program.cs](s
 
 ```bash
 dotnet test                                 # Runs all tests
-dotnet test --collect:"XPlat Code Coverage" # With coverage
+dotnet test --coverage --coverage-output-format cobertura # With coverage
 ```
 
-Coverage reports saved to `test/*/TestResults/*/coverage.cobertura.xml`.
+Coverage reports (`*.cobertura.xml`) are saved in a `TestResults/` directory under the directory where `dotnet test` is run.
 
 ### Debugging in VS Code
 
@@ -137,14 +140,13 @@ src/Moedim.Mcp.Fabric/
   ├── Configuration/          # Strongly-typed options
   └── Extensions/             # DI registration helpers
 test/Moedim.Mcp.Fabric.Tests/
-  ├── *Tests.cs               # Unit tests with mocked dependencies
-  └── TestResults/            # Coverage reports
+  └── *Tests.cs               # Unit tests with mocked dependencies
 ```
 
 ## Common Pitfalls
 
-1. **Don't return complex objects from MCP tools** - Always return formatted strings for AI consumption
-2. **Don't forget optional dataset override** - All query tools accept optional `datasetId` parameter
+1. **Don't return complex objects from MCP tools** - Return formatted strings; only the three data tools listed above return structured content
+2. **Don't forget optional dataset override** - All dataset tools accept optional `datasetId` and `workspaceId` parameters
 3. **Authentication requires Azure credentials** - Ensure `az login` or other credential provider is configured
 4. **Logging goes to stderr** - Console writes must not interfere with MCP stdio protocol
 5. **Configuration validation happens at startup** - Invalid config causes immediate failure
@@ -153,15 +155,17 @@ test/Moedim.Mcp.Fabric.Tests/
 
 1. Add method to `IFabricSemanticModelService` interface
 2. Implement in `FabricSemanticModelService` with `FabricResponse<T>` return type
-3. Add wrapper in `FabricSemanticModelTools` with `[McpServerTool]` and `[Description]` attributes
+3. Add wrapper in `FabricSemanticModelTools` with `[McpServerTool]` (including the read-only annotations) and `[Description]` attributes
 4. Return formatted string from tool method
 5. Write tests following `MethodName_Condition_ExpectedResult()` pattern
 
 ## External Dependencies
 
-- **ModelContextProtocol**: Version 0.5.0-preview.1 - Core MCP protocol implementation
+- **ModelContextProtocol** / **ModelContextProtocol.AspNetCore**: Version 2.5.0 - MCP protocol implementation (versions in [Directory.Packages.props](Directory.Packages.props))
+- **Apache.Arrow**: Decodes `executeDaxQueries` results
+- **Microsoft.Extensions.Http.Resilience**: Retries 408/429/5xx honouring `Retry-After`; never retries 400
 - **Azure.Identity**: Default credential chain for Fabric authentication
-- **Fabric REST API**: `https://api.powerbi.com/v1.0/myorg` (Power BI API)
+- **Fabric REST API**: `https://api.powerbi.com/v1.0/myorg` (Power BI API) and `https://api.fabric.microsoft.com/v1` (workspace listing)
 
 ## Additional Context
 
