@@ -1,6 +1,10 @@
 workflow: GitHubFlow/v1
 mode: ContinuousDeployment
 next-version: 1.0.0
+commit-message-incrementing: Enabled
+major-version-bump-message: '^BREAKING CHANGE:'
+minor-version-bump-message: '^CHANGE:'
+patch-version-bump-message: '^(FIX|CHORE|TESTS|SECURITY|COMPLEX):'
 branches:
   master:
     mode: ManualDeployment
@@ -8,12 +12,8 @@ branches:
     regex: ^master$|^main$
   feature:
     mode: ContinuousDelivery
-    label: useBranchName
-    regex: ^features?[/-]
-  develop:
-    mode: ContinuousDelivery
-    label: preview
-    regex: ^dev(elop)?(ment)?$
+    label: '{BranchName}'
+    regex: ^(feat|feature|fix)[/-](?<BranchName>.+)
 ignore:
   sha: []
 merge-message-formats: {}
