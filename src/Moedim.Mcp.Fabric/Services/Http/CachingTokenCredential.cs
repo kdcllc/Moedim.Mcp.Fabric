@@ -4,16 +4,19 @@ using Azure.Core;
 namespace Moedim.Mcp.Fabric.Services.Http;
 
 /// <summary>
-/// Thread-safe decorator that caches access tokens per scope set.
+/// Thread-safe decorator that caches access tokens per scopes, claims, tenant and CAE flag.
+/// A request that carries claims (a claims challenge) always fetches a fresh token.
 /// Some Azure.Identity credentials (Azure CLI, Azure Developer CLI, Azure PowerShell) do not cache tokens themselves.
 /// </summary>
-public sealed class CachingTokenCredential : TokenCredential
+public sealed class CachingTokenCredential : TokenCredential, ITokenCacheInvalidator
 {
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(5);
 
     private readonly TokenCredential _inner;
     private readonly ConcurrentDictionary<string, AccessToken> _tokens = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _lock = new(1, 1);
+
+    // One lock per key, so a slow fetch for one audience does not block the others.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CachingTokenCredential"/> class.
@@ -30,15 +33,19 @@ public sealed class CachingTokenCredential : TokenCredential
     public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
     {
         var key = CreateKey(requestContext);
-        if (TryGetFresh(key, out var token))
+        var useCache = string.IsNullOrEmpty(requestContext.Claims);
+        AccessToken token;
+        if (useCache && TryGetFresh(key, out token))
         {
             return token;
         }
 
-        _lock.Wait(cancellationToken);
+        var gate = GetLock(key);
+
+        gate.Wait(cancellationToken);
         try
         {
-            if (TryGetFresh(key, out token))
+            if (useCache && TryGetFresh(key, out token))
             {
                 return token;
             }
@@ -49,7 +56,7 @@ public sealed class CachingTokenCredential : TokenCredential
         }
         finally
         {
-            _lock.Release();
+            gate.Release();
         }
     }
 
@@ -57,15 +64,19 @@ public sealed class CachingTokenCredential : TokenCredential
     public override async ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
     {
         var key = CreateKey(requestContext);
-        if (TryGetFresh(key, out var token))
+        var useCache = string.IsNullOrEmpty(requestContext.Claims);
+        AccessToken token;
+        if (useCache && TryGetFresh(key, out token))
         {
             return token;
         }
 
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = GetLock(key);
+
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (TryGetFresh(key, out token))
+            if (useCache && TryGetFresh(key, out token))
             {
                 return token;
             }
@@ -76,11 +87,17 @@ public sealed class CachingTokenCredential : TokenCredential
         }
         finally
         {
-            _lock.Release();
+            gate.Release();
         }
     }
 
-    private static string CreateKey(TokenRequestContext requestContext) => string.Join(' ', requestContext.Scopes);
+    /// <inheritdoc />
+    public void Invalidate(TokenRequestContext requestContext) => _tokens.TryRemove(CreateKey(requestContext), out _);
+
+    private static string CreateKey(TokenRequestContext requestContext)
+        => $"{string.Join(' ', requestContext.Scopes)}|{requestContext.Claims ?? string.Empty}|{requestContext.TenantId ?? string.Empty}|{requestContext.IsCaeEnabled}";
+
+    private SemaphoreSlim GetLock(string key) => _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
 
     private bool TryGetFresh(string key, out AccessToken token)
         => _tokens.TryGetValue(key, out token)

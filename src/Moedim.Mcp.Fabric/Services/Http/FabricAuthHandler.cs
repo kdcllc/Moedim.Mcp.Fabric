@@ -1,10 +1,12 @@
+using System.Net;
 using System.Net.Http.Headers;
 using Azure.Core;
 
 namespace Moedim.Mcp.Fabric.Services.Http;
 
 /// <summary>
-/// HTTP handler that adds a bearer token to each outgoing Fabric request.
+/// HTTP handler that adds a bearer token to each outgoing Fabric request. On a 401 response it evicts the
+/// cached token, when the credential implements <see cref="ITokenCacheInvalidator"/>, and resends once.
 /// </summary>
 public sealed class FabricAuthHandler : DelegatingHandler
 {
@@ -30,13 +32,28 @@ public sealed class FabricAuthHandler : DelegatingHandler
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // The registered pipeline passes a CachingTokenCredential, so asking on every attempt is cheap.
-        var token = await _credential
-            .GetTokenAsync(new TokenRequestContext([_scope]), cancellationToken)
-            .ConfigureAwait(false);
+        var context = new TokenRequestContext([_scope]);
+        await AuthorizeAsync(request, context, cancellationToken).ConfigureAwait(false);
 
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.Unauthorized || _credential is not ITokenCacheInvalidator invalidator)
+        {
+            return response;
+        }
 
+        response.Dispose();
+        invalidator.Invalidate(context);
+        await AuthorizeAsync(request, context, cancellationToken).ConfigureAwait(false);
+
+        // The same request is sent again. This assumes replayable content, which holds here: every request
+        // body is a StringContent or JsonContent. A second 401 is returned to the caller.
         return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task AuthorizeAsync(HttpRequestMessage request, TokenRequestContext context, CancellationToken cancellationToken)
+    {
+        // The registered credential caches tokens, so asking on every attempt is cheap.
+        var token = await _credential.GetTokenAsync(context, cancellationToken).ConfigureAwait(false);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
     }
 }
