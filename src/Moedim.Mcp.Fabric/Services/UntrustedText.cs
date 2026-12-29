@@ -20,8 +20,16 @@ internal static class UntrustedText
     /// </summary>
     public static string Cell(object? value, int maxCellLength)
     {
-        var text = (Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty)
-            .ReplaceLineEndings(" ");
+        var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+
+        // Bound the work done on huge input. What is kept still exceeds the cap, so it is marked as cut.
+        var keep = Math.Max(maxCellLength, 0) * 4L;
+        if (text.Length > keep)
+        {
+            text = text[..(int)keep];
+        }
+
+        text = text.ReplaceLineEndings(" ");
         text = Defang(Defang(text, "<<<", "< < <"), ">>>", "> > >");
 
         if (text.Length <= maxCellLength)

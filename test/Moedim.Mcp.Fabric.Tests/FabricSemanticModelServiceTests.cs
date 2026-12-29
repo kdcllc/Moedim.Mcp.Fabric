@@ -2,6 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using AwesomeAssertions;
+using Azure.Identity;
+using Microsoft.Identity.Client;
 using Microsoft.Extensions.Options;
 using Moedim.Mcp.Fabric.Configuration;
 using Moedim.Mcp.Fabric.Models;
@@ -504,6 +506,68 @@ public class FabricSemanticModelServiceTests
 
         response.Success.Should().BeFalse();
         response.Error.Should().StartWith("Failed to list workspaces").And.NotContain("https://");
+    }
+
+    private const string ConsentError =
+        "Fabric API access was not granted for this user. An administrator must grant consent for the Fabric API delegated permission (see AppRegistrationSetup.md).";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ListWorkspacesAsync_WhenConsentIsRequired_ReturnsConsentError(bool wrapped)
+    {
+        Exception failure = new MsalUiRequiredException("invalid_grant", "AADSTS65001 raw-msal-text");
+        if (wrapped)
+        {
+            failure = new AuthenticationFailedException("outer", failure);
+        }
+
+        var response = await CreateService(new StubHttpMessageHandler(_ => throw failure))
+            .ListWorkspacesAsync(TestContext.Current.CancellationToken);
+
+        response.Success.Should().BeFalse();
+        response.Error.Should().Be(ConsentError);
+    }
+
+    public static TheoryData<Exception> OtherTokenFailures() => new()
+    {
+        new CredentialUnavailableException("no credential"),
+        new AuthenticationFailedException("sign-in failed"),
+        new MsalServiceException("invalid_client", "service failure")
+    };
+
+    [Theory]
+    [MemberData(nameof(OtherTokenFailures), DisableDiscoveryEnumeration = true)]
+    public async Task ListWorkspacesAsync_WithOtherTokenFailure_KeepsGenericMessage(Exception failure)
+    {
+        var response = await CreateService(new StubHttpMessageHandler(_ => throw failure))
+            .ListWorkspacesAsync(TestContext.Current.CancellationToken);
+
+        response.Error.Should().Be($"Failed to list workspaces: {failure.Message}");
+    }
+
+    [Fact]
+    public async Task ListDatasetsAsync_WhenConsentIsRequired_KeepsGenericMessage()
+    {
+        var handler = new StubHttpMessageHandler(_ => throw new MsalUiRequiredException("invalid_grant", "needs ui"));
+
+        var response = await CreateService(handler).ListDatasetsAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        response.Error.Should().Be("Failed to list datasets: needs ui");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task ExecuteDAXQueryAsync_WithUnconfiguredDefaultDataset_ReportsNoDataset(string? configured)
+    {
+        var handler = new StubHttpMessageHandler();
+
+        var response = await CreateService(handler, configured)
+            .ExecuteDAXQueryAsync("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        response.Error.Should().Contain("Dataset ID not provided");
+        handler.Requests.Should().BeEmpty();
     }
 
     [Theory]

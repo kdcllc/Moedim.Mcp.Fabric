@@ -156,6 +156,86 @@ public class FabricSemanticModelToolsTests
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Theory]
+    [MemberData(nameof(TextTools))]
+    public async Task TextTool_WithEmptyFormattedText_ReturnsDefaultMessage(string toolName, string defaultMessage)
+    {
+        var tools = new FabricSemanticModelTools(StubService.ForTextTools(success: true, formattedText: string.Empty));
+
+        var result = await InvokeTextToolAsync(tools, toolName, TestContext.Current.CancellationToken);
+
+        TextOf(result).Should().Be(defaultMessage);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task DataTool_WithoutFormattedText_ReturnsDefaultMessage(string? formattedText)
+    {
+        var service = new StubService
+        {
+            QueryResponse = new() { Success = true, FormattedText = formattedText! }
+        };
+
+        var result = await new FabricSemanticModelTools(service)
+            .QuerySemanticModel("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        TextOf(result).Should().Be("Query executed successfully");
+    }
+
+    [Fact]
+    public async Task DataTool_WhenServiceThrows_ReturnsSanitizedErrorResult()
+    {
+        var service = new StubService { Failure = new InvalidOperationException("denied at https://internal.example/secret") };
+
+        var result = await new FabricSemanticModelTools(service)
+            .QuerySemanticModel("EVALUATE T", cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsError.Should().BeTrue();
+        TextOf(result).Should().Be("Error: denied at [url removed]");
+    }
+
+    public static TheoryData<string, object?[]> ForwardedArguments => new()
+    {
+        { "query_semantic_model", ["EVALUATE T", "ds-1", "ws-1"] },
+        { "get_semantic_model_metadata", ["ds-1", "ws-1"] },
+        { "get_distinct_values", ["Sales", "Amount", "ds-1", "ws-1"] },
+        { "list_semantic_models", ["ws-1"] },
+        { "get_dataset_details", ["ds-1", "ws-1"] },
+        { "get_dataset_datasources", ["ds-1", "ws-1"] },
+        { "get_dataset_parameters", ["ds-1", "ws-1"] },
+        { "get_dataset_refresh_history", ["ds-1", 7, "ws-1"] },
+        { "get_dataset_users", ["ds-1", "ws-1"] },
+        { "aggregate_data", ["Sales", "Amount", "SUM", "ds-1", "ws-1"] }
+    };
+
+    [Theory]
+    [MemberData(nameof(ForwardedArguments))]
+    public async Task Tool_WithArguments_ForwardsThemToService(string toolName, object?[] expected)
+    {
+        // The stub records the arguments first; an unconfigured response then surfaces as an error result.
+        var service = new StubService { Failure = new InvalidOperationException("stop") };
+        var tools = new FabricSemanticModelTools(service);
+        var ct = TestContext.Current.CancellationToken;
+
+        _ = toolName switch
+        {
+            "query_semantic_model" => await tools.QuerySemanticModel("EVALUATE T", "ds-1", "ws-1", ct),
+            "get_semantic_model_metadata" => await tools.GetSemanticModelMetadata("ds-1", "ws-1", ct),
+            "get_distinct_values" => await tools.GetDistinctValues("Sales", "Amount", "ds-1", "ws-1", ct),
+            "list_semantic_models" => await tools.ListSemanticModels("ws-1", ct),
+            "get_dataset_details" => await tools.GetDatasetDetails("ds-1", "ws-1", ct),
+            "get_dataset_datasources" => await tools.GetDatasetDatasources("ds-1", "ws-1", ct),
+            "get_dataset_parameters" => await tools.GetDatasetParameters("ds-1", "ws-1", ct),
+            "get_dataset_refresh_history" => await tools.GetDatasetRefreshHistory("ds-1", "ws-1", 7, ct),
+            "get_dataset_users" => await tools.GetDatasetUsers("ds-1", "ws-1", ct),
+            "aggregate_data" => await tools.AggregateData("Sales", "Amount", "SUM", "ds-1", "ws-1", ct),
+            _ => throw new ArgumentOutOfRangeException(nameof(toolName), toolName, "Unknown tool")
+        };
+
+        service.LastArguments.Should().Equal(expected);
+    }
+
     private static Task<CallToolResult> InvokeTextToolAsync(FabricSemanticModelTools tools, string toolName, CancellationToken cancellationToken)
         => toolName switch
         {
@@ -262,9 +342,12 @@ public class FabricSemanticModelToolsTests
         public Exception? Failure { get; init; }
         public string? LastWorkspaceId { get; private set; }
 
-        private Task<T> Reply<T>(T? response, string? workspaceId) where T : class
+        public object?[] LastArguments { get; private set; } = [];
+
+        private Task<T> Reply<T>(T? response, string? workspaceId, params object?[] arguments) where T : class
         {
             LastWorkspaceId = workspaceId;
+            LastArguments = [.. arguments, workspaceId];
             if (Failure is not null)
             {
                 return Task.FromException<T>(Failure);
@@ -302,34 +385,34 @@ public class FabricSemanticModelToolsTests
         }
 
         public Task<FabricResponse<QueryResult>> ExecuteDAXQueryAsync(string daxQuery, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(QueryResponse, workspaceId);
+            => Reply(QueryResponse, workspaceId, daxQuery, datasetId);
 
         public Task<FabricResponse<SemanticModelMetadata>> GetSemanticModelMetadataAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(MetadataResponse, workspaceId);
+            => Reply(MetadataResponse, workspaceId, datasetId);
 
         public Task<FabricResponse<List<DatasetInfo>>> ListDatasetsAsync(string? workspaceId = null, CancellationToken cancellationToken = default)
             => Reply(ListDatasetsResponse, workspaceId);
 
         public Task<FabricResponse<DatasetInfo>> GetDatasetDetailsAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(DatasetDetailsResponse, workspaceId);
+            => Reply(DatasetDetailsResponse, workspaceId, datasetId);
 
         public Task<FabricResponse<List<DataSourceInfo>>> GetDatasourcesAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(DatasourcesResponse, workspaceId);
+            => Reply(DatasourcesResponse, workspaceId, datasetId);
 
         public Task<FabricResponse<List<DatasetParameter>>> GetDatasetParametersAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(ParametersResponse, workspaceId);
+            => Reply(ParametersResponse, workspaceId, datasetId);
 
         public Task<FabricResponse<List<DatasetRefresh>>> GetRefreshHistoryAsync(string? datasetId = null, string? workspaceId = null, int? top = null, CancellationToken cancellationToken = default)
-            => Reply(RefreshHistoryResponse, workspaceId);
+            => Reply(RefreshHistoryResponse, workspaceId, datasetId, top);
 
         public Task<FabricResponse<List<DatasetUserAccess>>> GetDatasetUsersAsync(string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(DatasetUsersResponse, workspaceId);
+            => Reply(DatasetUsersResponse, workspaceId, datasetId);
 
         public Task<FabricResponse<AggregationResult>> AggregateDataAsync(string tableName, string columnName, string aggregationFunction, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(AggregationResponse, workspaceId);
+            => Reply(AggregationResponse, workspaceId, tableName, columnName, aggregationFunction, datasetId);
 
         public Task<FabricResponse<DistinctValuesResult>> GetDistinctValuesAsync(string tableName, string columnName, string? datasetId = null, string? workspaceId = null, CancellationToken cancellationToken = default)
-            => Reply(DistinctValuesResponse, workspaceId);
+            => Reply(DistinctValuesResponse, workspaceId, tableName, columnName, datasetId);
 
         public Task<FabricResponse<List<WorkspaceInfo>>> ListWorkspacesAsync(CancellationToken cancellationToken = default)
             => Reply(WorkspacesResponse, null);

@@ -214,7 +214,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
 
             return new CallToolResult
             {
-                Content = [new TextContentBlock { Text = result.FormattedText ?? fallbackText }],
+                Content = [new TextContentBlock { Text = TextOrFallback(result.FormattedText, fallbackText) }],
                 StructuredContent = result.Data is null
                     ? null
                     : JsonSerializer.SerializeToElement(result.Data, McpJsonUtilities.DefaultOptions)
@@ -222,7 +222,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return ErrorResult(ex.Message);
+            return ErrorResult(DaxErrorSanitizer.Sanitize(ex.Message));
         }
     }
 
@@ -238,7 +238,7 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
                 ? new CallToolResult
                 {
                     IsError = false,
-                    Content = [new TextContentBlock { Text = result.FormattedText ?? fallbackText }]
+                    Content = [new TextContentBlock { Text = TextOrFallback(result.FormattedText, fallbackText) }]
                 }
                 : ErrorResult(result.Error);
         }
@@ -247,6 +247,9 @@ public class FabricSemanticModelTools(IFabricSemanticModelService fabricService)
             return ErrorResult(DaxErrorSanitizer.Sanitize(ex.Message));
         }
     }
+
+    private static string TextOrFallback(string? text, string fallbackText)
+        => string.IsNullOrEmpty(text) ? fallbackText : text;
 
     private static CallToolResult ErrorResult(string? error)
         => new() { IsError = true, Content = [new TextContentBlock { Text = $"Error: {error}" }] };

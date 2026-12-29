@@ -80,4 +80,31 @@ public class UntrustedTextTests
 
         files.Should().Equal("UntrustedText.cs");
     }
+
+    [Theory]
+    [InlineData('<')]
+    [InlineData('a')]
+    public void Cell_WithTenMegabyteInput_CapsWithoutProcessingItAll(char fill)
+    {
+        var input = new string(fill, 10 * 1024 * 1024);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var text = UntrustedText.Cell(input, 500);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        text.Length.Should().BeLessThanOrEqualTo(500);
+        text.Should().EndWith("…").And.NotContain("<<<");
+        allocated.Should().BeLessThan(1024 * 1024);
+    }
+
+    [Theory]
+    [InlineData("\r\n")]
+    [InlineData(">")]
+    public void Cell_WithInputLongerThanPreTruncation_StillMarksItAsCut(string unit)
+    {
+        var text = UntrustedText.Cell(string.Concat(Enumerable.Repeat(unit, 1000)), 16);
+
+        text.Length.Should().BeLessThanOrEqualTo(16);
+        text.Should().EndWith("…").And.NotContain(">>>");
+    }
 }

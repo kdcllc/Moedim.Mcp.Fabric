@@ -42,7 +42,7 @@ public static class QueryResultFormatter
             }
         }
 
-        lines.AddRange(result.Warnings.Select(warning => $"[warning: {warning}]"));
+        lines.AddRange(result.Warnings.Select(warning => $"[warning: {Cell(warning, maxCellLength)}]"));
 
         return string.Join("\n", lines);
     }

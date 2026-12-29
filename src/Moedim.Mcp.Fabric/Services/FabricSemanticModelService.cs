@@ -22,6 +22,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     private const string InfoViewHint =
         "INFO.VIEW needs Build permission on the semantic model and the \"Dataset Execute Queries REST API\" tenant setting.";
     private const string JsonEndpointHint = "Hint: set Fabric:QueryEndpoint=Json for Push or legacy models.";
+    private const string FabricConsentError =
+        "Fabric API access was not granted for this user. An administrator must grant consent for the Fabric API delegated permission (see AppRegistrationSetup.md).";
 
     private readonly FabricOptions _options;
     private readonly string _apiBaseUrl;
@@ -64,9 +66,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<QueryResult>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<QueryResult>(invalid);
 
             var execution = await RunQueryAsync(daxQuery, id, workspaceId, _options.MaxRows, cancellationToken);
             if (execution.Result is not { } result)
@@ -92,9 +93,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<SemanticModelMetadata>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<SemanticModelMetadata>(invalid);
 
             string? infoViewError = null;
             if (_options.QueryEndpoint == FabricQueryEndpoint.Arrow)
@@ -139,6 +139,9 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
+            if (ResourceIds.WorkspaceError(workspaceId ?? _options.WorkspaceId) is { } invalid)
+                return Fail<List<DatasetInfo>>(invalid);
+
             var url = $"{GroupUrl(workspaceId)}/datasets";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
             if (json is null)
@@ -164,9 +167,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<DatasetInfo>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<DatasetInfo>(invalid);
 
             var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
@@ -193,9 +195,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<List<DataSourceInfo>>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<List<DataSourceInfo>>(invalid);
 
             var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/datasources";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
@@ -222,9 +223,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<List<DatasetParameter>>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<List<DatasetParameter>>(invalid);
 
             var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/parameters";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
@@ -252,9 +252,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<List<DatasetRefresh>>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<List<DatasetRefresh>>(invalid);
 
             var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/refreshes";
             if (top.HasValue)
@@ -286,9 +285,8 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
     {
         try
         {
-            var id = datasetId ?? _options.DefaultDatasetId;
-            if (string.IsNullOrEmpty(id))
-                return Fail<List<DatasetUserAccess>>(NoDatasetError);
+            if (TargetError(datasetId, workspaceId, out var id) is { } invalid)
+                return Fail<List<DatasetUserAccess>>(invalid);
 
             var url = $"{GroupUrl(workspaceId)}/datasets/{Uri.EscapeDataString(id)}/users";
             var (json, error) = await GetStringAsync(FabricHttpClientNames.PowerBi, url, cancellationToken);
@@ -427,6 +425,10 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
 
             return Ok(workspaces.Select(SanitizeWorkspace).ToList(), text);
         }
+        catch (Exception ex) when (IsConsentRequired(ex))
+        {
+            return Fail<List<WorkspaceInfo>>(FabricConsentError);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return Fail<List<WorkspaceInfo>>($"Exception listing workspaces: {Sanitize(ex.Message)}");
@@ -445,6 +447,28 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
         => new() { Success = false, Error = error };
 
     private static string Sanitize(string raw) => DaxErrorSanitizer.Sanitize(raw);
+
+    // Returns why the target cannot be requested, or null. An empty configured default counts as not configured.
+    private string? TargetError(string? datasetId, string? workspaceId, out string id)
+    {
+        id = datasetId ?? _options.DefaultDatasetId ?? string.Empty;
+        if (datasetId is null && id.Length == 0)
+            return NoDatasetError;
+
+        return ResourceIds.Error(workspaceId ?? _options.WorkspaceId, id);
+    }
+
+    // Matched by type name, so only an interaction/consent failure is reported as missing consent.
+    private static bool IsConsentRequired(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            if (exception.GetType().Name == "MsalUiRequiredException")
+                return true;
+        }
+
+        return false;
+    }
 
     private string GroupUrl(string? workspaceId) => $"{_apiBaseUrl}/groups/{Uri.EscapeDataString(workspaceId ?? _options.WorkspaceId)}";
 
@@ -466,7 +490,9 @@ public partial class FabricSemanticModelService : IFabricSemanticModelService
                 ? response.StatusCode.ToString()
                 : $"{response.StatusCode} - {Sanitize(body)}");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // Only the Fabric audience needs its own consent; ListWorkspacesAsync reports that case itself.
+        catch (Exception ex) when (ex is not OperationCanceledException
+            && !(clientName == FabricHttpClientNames.FabricCore && IsConsentRequired(ex)))
         {
             return (null, Sanitize(ex.Message));
         }
