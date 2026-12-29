@@ -1,0 +1,16 @@
+title: Moedim.Mcp.Fabric
+description: Model Context Protocol (MCP) server that exposes Microsoft Fabric semantic models, tables, and DAX queries to AI assistants.
+remote_theme: just-the-docs/just-the-docs@v0.10.1
+plugins:
+  - jekyll-remote-theme
+url: https://kdcllc.github.io
+baseurl: /Moedim.Mcp.Fabric
+search_enabled: true
+aux_links:
+  GitHub:
+    - https://github.com/kdcllc/Moedim.Mcp.Fabric
+footer_content: "Moedim.Mcp.Fabric is released under the MIT License."
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - vendor
