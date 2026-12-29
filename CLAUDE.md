@@ -56,8 +56,8 @@ Configuration is validated at startup using [FabricOptions](src/Moedim.Mcp.Fabri
 - **Optional**: `Fabric:DefaultDatasetId` - Can be overridden per-query
 - **Outbound authentication**: `FabricAuthHandler` adds tokens per HTTP client (Power BI and Fabric audiences); services do not set authorization headers. It resolves a keyed `TokenCredential`: by default one singleton `DefaultAzureCredential` (Azure CLI, Managed Identity, VS Code, etc.) behind `CachingTokenCredential`; in HTTP mode with authentication enabled, the per-user On-Behalf-Of credential
 - **Token cache**: `CachingTokenCredential` keys tokens by scopes, claims, tenant and CAE; a Fabric 401 evicts the token and retries once
-- **`Authentication` section** ([FabricAuthOptions](src/Moedim.Mcp.Fabric/Configuration/FabricAuthOptions.cs), HTTP mode, single tenant): `Enabled` (default `false`), `TenantId`, `ClientId`, `Audience`, `Scope` (`access_as_user`), and exactly one of `ClientSecret`, `ClientCertificatePath` or `UseManagedIdentity`. With it enabled, `/mcp` requires an Entra ID bearer token and Fabric is called on behalf of that user, never with the server's own credential
-- **`Http` section** ([HttpServerOptions](src/Moedim.Mcp.Fabric/Configuration/HttpServerOptions.cs)): `BindAddress` (default `localhost`; non-loopback requires authentication and `AllowedHosts`), `AllowedHosts`, `AllowedOrigins`, `PublicBaseUrl`, `TrustForwardedHeaders`
+- **`Authentication` section** ([FabricAuthOptions](src/Moedim.Mcp.Fabric/Configuration/FabricAuthOptions.cs), HTTP mode, single tenant): `Enabled` (default `false`), `TenantId`, `ClientId`, `Audience`, `Scope` (`access_as_user`), `V1Issuer` (optional https URI; `https://sts.windows.net/{tenant}/` is accepted only for the public cloud, so other clouds accept v1 tokens only when it is set; issuers derive from `Instance`), and exactly one of `ClientSecret`, `ClientCertificatePath` or `UseManagedIdentity`. With it enabled, `/mcp` requires an Entra ID bearer token and Fabric is called on behalf of that user, never with the server's own credential
+- **`Http` section** ([HttpServerOptions](src/Moedim.Mcp.Fabric/Configuration/HttpServerOptions.cs)): `BindAddress` (default `localhost`; non-loopback requires authentication and `AllowedHosts`), `AllowedHosts`, `AllowedOrigins`, `PublicBaseUrl` (origin only: no path, query, user info or fragment), `TrustForwardedHeaders`, `KnownProxies` (IPs) and `KnownNetworks` (CIDR). With forwarded headers trusted, they are applied only from the known proxies and networks; with both empty any source is trusted and a startup warning is logged. A blank `BindAddress` means `localhost`, IP addresses must be in canonical form, and a non-loopback `Kestrel:Endpoints` URL also requires authentication and `AllowedHosts`
 - **Query endpoint**: `Fabric:QueryEndpoint` = `Arrow` (default) or `Json`
 
 **Setup reference**: See [QUICKSTART.md](src/Moedim.Mcp.Fabric/QUICKSTART.md)
@@ -139,11 +139,23 @@ dotnet pack -c Release  # Creates NuGet package with embedded README
 - Releases: only on merge to `master`; the GitHub release is built from `CHANGELOG.md` `[Unreleased]` plus generated notes, then the changelog is rotated
 - Version bump comes from commit prefixes: `BREAKING CHANGE:` major, `CHANGE:` minor, others patch ([GitVersion.yml](GitVersion.yml))
 - PR CI requires a `CHANGELOG.md` entry for `src/` changes unless the PR is labelled `skip-changelog`
+- Every merge to `master` gets its own release run. Changelog rotation is [scripts/rotate-changelog.sh](scripts/rotate-changelog.sh), which moves only the released entries (tests: `bash scripts/tests/rotate-changelog.test.sh`)
+- [scripts/gitversion.sh](scripts/gitversion.sh) prints the local version with GitVersion in Docker, as the current user
 
 Package configuration in [Directory.Build.props](Directory.Build.props):
 - `TreatWarningsAsErrors=true` - Strict compilation
 - `GenerateDocumentationFile=true` - XML docs for IntelliSense
 - Central package management via [Directory.Packages.props](Directory.Packages.props)
+- The test project sets `GenerateDocumentationFile=false` (no CS1591 in tests)
+
+### Documentation Site
+
+GitHub Pages at <https://kdcllc.github.io/Moedim.Mcp.Fabric/>, built by [pages.yml](.github/workflows/pages.yml) on pushes to `master` that touch the docs. [scripts/build-docs-site.sh](scripts/build-docs-site.sh) copies README, QUICKSTART, AppRegistrationSetup and CHANGELOG into `docs/` with front matter and rewritten links; those copies are gitignored, so edit the sources. Local preview (output in `docs/_site/`, gitignored):
+
+```bash
+bash scripts/build-docs-site.sh
+docker run --rm --user $(id -u):$(id -g) -v "$PWD":/github/workspace -w /github/workspace -e GITHUB_WORKSPACE=/github/workspace -e INPUT_SOURCE=docs -e INPUT_DESTINATION=docs/_site -e INPUT_FUTURE=false -e INPUT_BUILD_REVISION=local -e INPUT_VERBOSE=true -e INPUT_TOKEN= ghcr.io/actions/jekyll-build-pages:v1.0.13
+```
 
 ## Project Structure
 
@@ -166,6 +178,8 @@ test/Moedim.Mcp.Fabric.Tests/
 4. **Logging goes to stderr** - Console writes must not interfere with MCP stdio protocol
 5. **Configuration validation happens at startup** - Invalid config causes immediate failure
 6. **Don't add `Properties/launchSettings.json`** - `dotnet run` would print to stdout and break the stdio transport
+7. **Workspace and dataset ids are validated** - empty, `.`, `..` or ids containing `/ \ ? #` are rejected (`Invalid workspace id` / `Invalid dataset id`) before any request
+8. **Compose reads `.env`, not shell exports** - `docker compose up --build` takes settings from `src/Moedim.Mcp.Fabric/.env`; put overrides there or pass `-e KEY=value` to `docker compose run`. Only `Http__AllowedHosts__0` comes from the shell or `--env-file` (default `localhost`)
 
 ## Adding New MCP Tools
 

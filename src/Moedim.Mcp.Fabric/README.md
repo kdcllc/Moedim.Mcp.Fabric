@@ -2,6 +2,8 @@
 
 A read-only Model Context Protocol (MCP) server that exposes Microsoft Fabric semantic models (Power BI datasets) to AI assistants through DAX queries.
 
+Documentation site: <https://kdcllc.github.io/Moedim.Mcp.Fabric/>
+
 ## Requirements
 
 - .NET 10 SDK or later
@@ -47,6 +49,9 @@ From a source checkout, use the stdio command `dotnet run --project src/Moedim.M
 `--http` (with optional `--port`, default 5000) serves `http://localhost:5000/mcp`. By default it listens on localhost only, without authentication, and rejects requests whose `Origin` header is neither loopback nor listed in `Http:AllowedOrigins`. A non-loopback `Http:BindAddress` requires authentication and `Http:AllowedHosts`.
 
 With `Authentication:Enabled=true` (plus `Authentication:TenantId`, `Authentication:ClientId` and one client credential), `/mcp` requires a single-tenant Microsoft Entra ID token, Fabric is called on behalf of that user, and the transport is stateless. See [AppRegistrationSetup.md](https://github.com/kdcllc/Moedim.Mcp.Fabric/blob/master/src/Moedim.Mcp.Fabric/AppRegistrationSetup.md).
+
+- `Http:KnownProxies` (IP addresses) and `Http:KnownNetworks` (CIDR) limit which sources' forwarded headers are applied when `Http:TrustForwardedHeaders=true`; if both are empty, any source is trusted and a warning is logged.
+- `Authentication:V1Issuer` (https URI) is required to accept v1.0 tokens outside the public cloud.
 
 ## Tools
 

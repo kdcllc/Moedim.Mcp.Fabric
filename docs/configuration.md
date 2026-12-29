@@ -29,6 +29,7 @@ Used in HTTP mode. See [App Registration](app-registration.html).
 |-----|---------|-------------|
 | `Authentication:Enabled` | `false` | Require bearer tokens in HTTP mode |
 | `Authentication:Instance` | `https://login.microsoftonline.com/` | Entra ID instance used for the authority and the token exchange |
+| `Authentication:V1Issuer` | | Optional `https` issuer for v1.0 tokens outside the public cloud. The public cloud (`login.microsoftonline.com`) derives `https://sts.windows.net/{TenantId}/` and ignores this key; other clouds accept v1.0 tokens only when it is set |
 | `Authentication:TenantId` | | Tenant ID (GUID), required when enabled; single tenant |
 | `Authentication:ClientId` | | Application (client) ID, required when enabled |
 | `Authentication:Audience` | `api://{ClientId}` | Accepted token audience (the client ID is also accepted) |
@@ -52,11 +53,15 @@ HTTP mode only.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `Http:BindAddress` | `localhost` | Also `0.0.0.0`, `*`, `any` or an IP address |
+| `Http:BindAddress` | `localhost` | Also `0.0.0.0`, `*`, `any` or an IP address (dotted-quad IPv4 or IPv6; short forms such as `10.1` are rejected). Blank means `localhost` |
 | `Http:AllowedHosts` | | Accepted `Host` names; required for a non-loopback bind |
 | `Http:AllowedOrigins` | | Accepted `Origin` values besides loopback |
-| `Http:PublicBaseUrl` | | Externally visible base URL, for example behind a reverse proxy |
-| `Http:TrustForwardedHeaders` | `false` | Trust `X-Forwarded-*` headers from any proxy |
+| `Http:PublicBaseUrl` | | Externally visible origin, for example behind a reverse proxy. No path, query, user info or fragment, otherwise startup fails |
+| `Http:TrustForwardedHeaders` | `false` | Apply `X-Forwarded-*` headers, only from `Http:KnownProxies` and `Http:KnownNetworks`. With both empty, any source is trusted and a startup warning is logged |
+| `Http:KnownProxies` | | IP addresses of trusted proxies |
+| `Http:KnownNetworks` | | Trusted proxy networks in CIDR notation |
+
+A non-loopback `BindAddress` requires authentication and `AllowedHosts`. An exposed (non-loopback) `Kestrel:Endpoints` URL also requires both, even when `BindAddress` is loopback. On an exposed server, forwarded `Host` values must be in `AllowedHosts`.
 
 ## AzureMonitor
 

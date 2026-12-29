@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Http` configuration section: `BindAddress`, `AllowedHosts`, `AllowedOrigins`, `PublicBaseUrl` and `TrustForwardedHeaders`.
 - Azure Monitor / OpenTelemetry telemetry for the HTTP transport, enabled only when a connection string is configured.
 - This changelog.
+- `Http:KnownProxies` and `Http:KnownNetworks` to limit which proxies' forwarded headers are applied.
+- `Authentication:V1Issuer` to accept v1.0 tokens outside the public cloud.
+- GitHub Pages documentation site.
+- `scripts/rotate-changelog.sh` and `scripts/gitversion.sh`.
 
 ### Changed
 
@@ -21,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The package version is derived from commit message prefixes.
 - All 11 tools return `CallToolResult`, and every tool failure is reported with `isError`.
 - `list_semantic_models` reports `No datasets found` when there are none.
+- Docker Compose reads settings from `src/Moedim.Mcp.Fabric/.env`; shell exports do not override them, except `Http__AllowedHosts__0`.
+- `Http:PublicBaseUrl` must be an origin only; a path, query, user info or fragment fails startup.
+- A blank `Http:BindAddress` means `localhost`, and IP addresses must be in canonical form.
+- `list_workspaces` says when an administrator must grant consent for the Fabric API permission.
+- Every merge to `master` gets its own release run.
 
 ### Security
 
@@ -31,10 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text returned by tools is sanitized and delimited as untrusted data (except `aggregate_data`, whose single value is sanitized but not delimited).
 - Structured content from query, metadata, workspace and distinct-value tools is capped and sanitized like the text.
 - Workspace and dataset IDs are URL-escaped in request paths.
+- Empty, `.` and `..` IDs, and IDs containing `/ \ ? #`, are rejected before any request.
+- Exception text from the data tools and query warnings are sanitized, and very large cells are truncated before sanitizing.
+- Arrow response bodies and decompressed sizes are bounded.
+- On-Behalf-Of invalidation flags and the token cache are bounded, expired tokens are dropped, and a Fabric claims challenge requests a new token with those claims.
+- `Http:TrustForwardedHeaders` can be restricted to known proxies and networks, and a warning is logged when it is not.
 
 ### Fixed
 
 - Arrow decoding of data after end-of-stream, trailing bytes and empty results.
+- Malformed Arrow metadata is reported as a decode failure, or as a warning after a good first result.
+- JSON query results with no rows keep their column names.
+- Empty tool text falls back to the default message.
 - A token rejected by Fabric is evicted and the request retried once.
 - The publish workflow ran twice for each merge, so the second release creation failed.
 - Preview versions carried the literal label `useBranchName` instead of the branch name.

@@ -81,6 +81,7 @@ Configure exactly one client credential: `ClientSecret`, `ClientCertificatePath`
 |-----|---------|-------------|
 | `Authentication:Enabled` | `false` | Require bearer tokens in HTTP mode |
 | `Authentication:Instance` | `https://login.microsoftonline.com/` | Entra ID instance used for the authority and the token exchange |
+| `Authentication:V1Issuer` | | Optional `https` issuer for v1.0 tokens outside the public cloud. The public cloud (`login.microsoftonline.com`) derives `https://sts.windows.net/{TenantId}/` and ignores this key; other clouds accept v1.0 tokens only when it is set |
 | `Authentication:TenantId` | | Tenant ID (GUID), required when enabled |
 | `Authentication:ClientId` | | Application (client) ID, required when enabled |
 | `Authentication:Audience` | `api://{ClientId}` | Accepted token audience (the client ID is also accepted) |
@@ -99,23 +100,29 @@ Responses from `/mcp`:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `Http:BindAddress` | `localhost` | Also `0.0.0.0`, `*`, `any` or an IP address |
+| `Http:BindAddress` | `localhost` | Also `0.0.0.0`, `*`, `any` or an IP address (dotted-quad IPv4 or IPv6; short forms such as `10.1` are rejected). Blank means `localhost` |
 | `Http:AllowedHosts` | | Accepted `Host` names; required for a non-loopback bind |
 | `Http:AllowedOrigins` | | Accepted `Origin` values besides loopback |
-| `Http:PublicBaseUrl` | | Externally visible base URL, for example behind a reverse proxy |
-| `Http:TrustForwardedHeaders` | `false` | Trust `X-Forwarded-*` headers from any proxy |
+| `Http:PublicBaseUrl` | | Externally visible origin, for example behind a reverse proxy. No path, query, user info or fragment, otherwise startup fails |
+| `Http:TrustForwardedHeaders` | `false` | Apply `X-Forwarded-*` headers, only from `Http:KnownProxies` and `Http:KnownNetworks`. With both empty, any source is trusted and a startup warning is logged |
+| `Http:KnownProxies` | | IP addresses of trusted proxies |
+| `Http:KnownNetworks` | | Trusted proxy networks in CIDR notation |
 
-A non-loopback `BindAddress` requires authentication and `AllowedHosts`; otherwise the server prints the errors to stderr and exits with code 1. A loopback bind accepts only loopback `Host` names. The `Host` header is checked as received, before forwarded headers, so behind a proxy that rewrites it, list the upstream host. `/health` is not host filtered.
+A non-loopback `BindAddress` requires authentication and `AllowedHosts`; otherwise the server prints the errors to stderr and exits with code 1. An exposed (non-loopback) `Kestrel:Endpoints` URL requires authentication, and `Host` names are then filtered against `AllowedHosts` even when `BindAddress` is loopback. Otherwise a loopback bind accepts only loopback `Host` names. On an exposed server, forwarded `Host` values must also be in `AllowedHosts`. The `Host` header is checked as received, before forwarded headers, so behind a proxy that rewrites it, list the upstream host. `/health` is not host filtered.
 
 ### Docker
 
 The image runs HTTP mode on port 8080 with authentication enabled, binds `0.0.0.0` and expects TLS to terminate at the ingress. Copy `src/Moedim.Mcp.Fabric/.env.sample` to `src/Moedim.Mcp.Fabric/.env`, set `Fabric__WorkspaceId`, `Authentication__TenantId`, `Authentication__ClientId` and one client credential, then run from the repository root:
 
 ```bash
-docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
+docker compose up --build
 ```
 
-Keep `--env-file`: without it, the empty values in the compose `environment` section override the same keys from the `.env` file. `Http__AllowedHosts__0` defaults to `localhost`; set it to your public host name when deploying. Use `GET /health` for liveness and readiness probes.
+Compose reads the configuration keys from that `.env` file, and shell exports do not override them: put overrides in `.env` or pass `-e KEY=value` to `docker compose run`. The exception is `Http__AllowedHosts__0`, which is taken from the shell or `--env-file` and defaults to `localhost`. For a public host name, either export it or run:
+
+```bash
+docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
+``` Use `GET /health` for liveness and readiness probes.
 
 ### Get Help
 

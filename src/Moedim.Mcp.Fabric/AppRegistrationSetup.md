@@ -80,6 +80,8 @@ Do not put the secret in `appsettings.json`. For local development use user secr
 dotnet user-secrets set "Authentication:ClientSecret" "<client-secret>" --project src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj
 ```
 
+Outside the public cloud, also set `Authentication:Instance` (an `https` URI) to your cloud's Entra ID instance. It is used for the authority and the token exchange. v1.0 tokens are rejected there unless you set `Authentication:V1Issuer` (an `https` URI) to their issuer. In the public cloud (`login.microsoftonline.com`) the v1.0 issuer is derived from the tenant ID. The On-Behalf-Of token scopes are still the public-cloud resources (`https://analysis.windows.net/powerbi/api/.default`, `https://api.fabric.microsoft.com/.default`), so only token validation and the Entra ID authority are sovereign-aware; end-to-end sovereign-cloud use is not supported yet.
+
 In deployments use a secret store, a certificate or a managed identity. All settings are listed in [QUICKSTART.md](QUICKSTART.md#http-mode-with-authentication).
 
 Each calling user also needs Read and Build permission on the semantic models they query, and the tenant setting **Dataset Execute Queries REST API** must be enabled.
@@ -105,4 +107,5 @@ az account get-access-token --scope api://<server-client-id>/access_as_user
 | 401 on `/mcp` | Token audience (`Authentication:Audience` or the client ID), issuer tenant (`Authentication:TenantId`) and expiry |
 | 403 on `/mcp` | The token's `scp` claim lacks `Authentication:Scope` |
 | 401, and the server log shows `On-Behalf-Of exchange failed` | Admin consent and the client credential; the server log shows the error code |
+| `list_workspaces` returns `Fabric API access was not granted for this user. ...` | An administrator must grant consent for the Fabric API delegated permission of `fabric-mcp-server` ([API permissions](#api-permissions)). Sign-in checks only the Power BI exchange, so other tools can work while this one fails |
 | 503 with `Retry-After` | Entra ID is unreachable; retry |
