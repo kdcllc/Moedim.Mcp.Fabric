@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-29
+
 ### Added
 
 - OAuth 2.0 On-Behalf-Of authentication for the HTTP transport, with Entra ID JWT validation and protected resource metadata. Ported from [PR #1](https://github.com/kdcllc/Moedim.Mcp.Fabric/pull/1), with thanks to Miles Barnes.
