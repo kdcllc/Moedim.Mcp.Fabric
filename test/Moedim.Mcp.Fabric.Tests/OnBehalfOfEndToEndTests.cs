@@ -42,7 +42,7 @@ public sealed class OnBehalfOfEndToEndTests : IDisposable
         isError.Should().BeFalse();
         _fabric.Requests.Should().ContainSingle()
             .Which.Authorization.Should().Be("Bearer obo-powerbi-token-for-alice");
-        _obo.Calls.Should().OnlyContain(call => call.Scope == PerUserOnBehalfOfClient.PowerBiScope);
+        _obo.Calls.Should().NotBeEmpty().And.OnlyContain(call => call.Scope == PerUserOnBehalfOfClient.PowerBiScope);
     }
 
     [Fact]
@@ -104,6 +104,9 @@ public sealed class OnBehalfOfEndToEndTests : IDisposable
 
         isError.Should().BeTrue();
         _obo.Calls.Should().Contain(call => call.Scope == PerUserOnBehalfOfClient.FabricScope);
+        // The gate's own exchange is the only Power BI one: a failed Fabric exchange does not fall back to it.
+        _obo.Calls.Where(call => call.Scope == PerUserOnBehalfOfClient.PowerBiScope)
+            .Should().ContainSingle().Which.ForceRefresh.Should().BeFalse();
         _fabric.Requests.Should().BeEmpty();
     }
 

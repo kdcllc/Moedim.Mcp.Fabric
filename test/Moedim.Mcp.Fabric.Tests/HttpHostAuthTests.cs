@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Azure.Core;
@@ -15,9 +14,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Identity.Client;
-using Microsoft.IdentityModel.JsonWebTokens;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
-using Microsoft.IdentityModel.Tokens;
 using ModelContextProtocol.AspNetCore;
 using Moedim.Mcp.Fabric.Extensions;
 using Moedim.Mcp.Fabric.Services.Http;
@@ -28,10 +24,10 @@ namespace Moedim.Mcp.Fabric.Tests;
 
 public sealed class HttpHostAuthTests : IDisposable
 {
-    private const string TenantId = "11111111-1111-1111-1111-111111111111";
-    private const string ClientId = "22222222-2222-2222-2222-222222222222";
-    private const string Audience = $"api://{ClientId}";
-    private const string Authority = $"https://login.microsoftonline.com/{TenantId}/v2.0";
+    private const string TenantId = TestJwtIssuer.TenantId;
+    private const string ClientId = TestJwtIssuer.ClientId;
+    private const string Audience = TestJwtIssuer.Audience;
+    private const string Authority = TestJwtIssuer.Authority;
     private const string MetadataPath = "/.well-known/oauth-protected-resource/mcp";
     private const string ToolsList = """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""";
     private const string Initialize =
@@ -39,7 +35,7 @@ public sealed class HttpHostAuthTests : IDisposable
     private const string ListDatasets =
         """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_semantic_models","arguments":{}}}""";
 
-    private readonly RSA _rsa = RSA.Create(2048);
+    private readonly TestJwtIssuer _issuer = new();
     private readonly FakeOnBehalfOfClient _obo = new();
     private readonly StubHttpMessageHandler _fabric = new(_ => TestData.Json("""{"value":[]}"""));
 
@@ -50,7 +46,7 @@ public sealed class HttpHostAuthTests : IDisposable
     // The issuer of the signing metadata is accepted besides the configured issuers.
     private string _metadataIssuer = Authority;
 
-    public void Dispose() => _rsa.Dispose();
+    public void Dispose() => _issuer.Dispose();
 
     [Fact]
     public async Task Mcp_WithoutToken_Returns401WithResourceMetadata()
@@ -405,8 +401,7 @@ public sealed class HttpHostAuthTests : IDisposable
             builder.Services.AddHttpClient(FabricHttpClientNames.PowerBi).ConfigurePrimaryHttpMessageHandler(() => _fabric);
             builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
-                options.Configuration = new OpenIdConnectConfiguration { Issuer = _metadataIssuer };
-                options.Configuration.SigningKeys.Add(new RsaSecurityKey(_rsa));
+                options.Configuration = _issuer.CreateConfiguration(_metadataIssuer);
                 options.ConfigurationManager = null;
             });
         });
@@ -424,30 +419,13 @@ public sealed class HttpHostAuthTests : IDisposable
         return app;
     }
 
+    // Two scopes by default, so that every valid-token test also covers splitting the scp claim.
     private string Token(
         string issuer = Authority,
         string audience = Audience,
         string? scope = "other access_as_user",
         DateTime? expires = null)
-    {
-        var expiry = expires ?? DateTime.UtcNow.AddHours(1);
-        var claims = new Dictionary<string, object> { ["sub"] = "user" };
-        if (scope is not null)
-        {
-            claims["scp"] = scope;
-        }
-
-        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
-        {
-            Issuer = issuer,
-            Audience = audience,
-            Claims = claims,
-            IssuedAt = expiry.AddHours(-1),
-            NotBefore = expiry.AddHours(-1),
-            Expires = expiry,
-            SigningCredentials = new SigningCredentials(new RsaSecurityKey(_rsa), SecurityAlgorithms.RsaSha256)
-        });
-    }
+        => _issuer.Token(issuer: issuer, audience: audience, scope: scope, expires: expires);
 
     private static async Task<HttpResponseMessage> PostAsync(
         WebApplication app,

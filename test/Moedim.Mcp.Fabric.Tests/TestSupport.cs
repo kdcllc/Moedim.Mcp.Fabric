@@ -178,33 +178,63 @@ internal sealed class TestJwtIssuer : IDisposable
 
     public void Dispose() => _rsa.Dispose();
 
-    public OpenIdConnectConfiguration CreateConfiguration()
+    public OpenIdConnectConfiguration CreateConfiguration(string metadataIssuer = Authority)
     {
-        var configuration = new OpenIdConnectConfiguration { Issuer = Authority };
+        var configuration = new OpenIdConnectConfiguration { Issuer = metadataIssuer };
         configuration.SigningKeys.Add(new RsaSecurityKey(_rsa));
         return configuration;
     }
 
-    /// <summary>A token with valid issuer, audience, lifetime and scope, signed by this issuer's key.</summary>
-    public string Token(string subject = "user") => new JsonWebTokenHandler().CreateToken(Descriptor(
-        subject,
-        new SigningCredentials(new RsaSecurityKey(_rsa), SecurityAlgorithms.RsaSha256)));
+    /// <summary>A token signed by this issuer's key; valid unless an argument says otherwise.</summary>
+    /// <param name="subject">The sub claim.</param>
+    /// <param name="issuer">The iss claim.</param>
+    /// <param name="audience">The aud claim.</param>
+    /// <param name="scope">The scp claim, or null to omit it.</param>
+    /// <param name="expires">The expiry; the token starts an hour (and a minute) before it.</param>
+    public string Token(
+        string subject = "user",
+        string issuer = Authority,
+        string audience = Audience,
+        string? scope = "access_as_user",
+        DateTime? expires = null)
+        => new JsonWebTokenHandler().CreateToken(Descriptor(
+            subject,
+            new SigningCredentials(new RsaSecurityKey(_rsa), SecurityAlgorithms.RsaSha256),
+            issuer,
+            audience,
+            scope,
+            expires));
 
     /// <summary>The same claims as <see cref="Token"/> with no signature (alg: none).</summary>
     public static string UnsignedToken(string subject = "user")
         => new JsonWebTokenHandler().CreateToken(Descriptor(subject, signingCredentials: null));
 
-    private static SecurityTokenDescriptor Descriptor(string subject, SigningCredentials? signingCredentials)
-        => new()
+    private static SecurityTokenDescriptor Descriptor(
+        string subject,
+        SigningCredentials? signingCredentials,
+        string issuer = Authority,
+        string audience = Audience,
+        string? scope = "access_as_user",
+        DateTime? expires = null)
+    {
+        var expiry = expires ?? DateTime.UtcNow.AddHours(1);
+        var claims = new Dictionary<string, object> { ["sub"] = subject };
+        if (scope is not null)
         {
-            Issuer = Authority,
-            Audience = Audience,
-            Claims = new Dictionary<string, object> { ["sub"] = subject, ["scp"] = "access_as_user" },
-            IssuedAt = DateTime.UtcNow.AddMinutes(-1),
-            NotBefore = DateTime.UtcNow.AddMinutes(-1),
-            Expires = DateTime.UtcNow.AddHours(1),
+            claims["scp"] = scope;
+        }
+
+        return new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Audience = audience,
+            Claims = claims,
+            IssuedAt = expiry.AddMinutes(-61),
+            NotBefore = expiry.AddMinutes(-61),
+            Expires = expiry,
             SigningCredentials = signingCredentials
         };
+    }
 }
 
 internal sealed record OnBehalfOfCall(string Subject, string Scope, bool ForceRefresh);

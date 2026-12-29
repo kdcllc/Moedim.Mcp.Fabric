@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
 using Azure.Core;
 using AwesomeAssertions;
@@ -11,9 +10,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.JsonWebTokens;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
-using Microsoft.IdentityModel.Tokens;
 using Moedim.Mcp.Fabric.Extensions;
 using Moedim.Mcp.Fabric.Services.Http;
 using Xunit;
@@ -22,9 +18,6 @@ namespace Moedim.Mcp.Fabric.Tests;
 
 public sealed class HostAllowlistTests : IDisposable
 {
-    private const string TenantId = "11111111-1111-1111-1111-111111111111";
-    private const string ClientId = "22222222-2222-2222-2222-222222222222";
-    private const string Authority = $"https://login.microsoftonline.com/{TenantId}/v2.0";
     private const string ToolsList = """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""";
 
     private static readonly (string Key, string Value)[] PublicBind =
@@ -34,9 +27,9 @@ public sealed class HostAllowlistTests : IDisposable
         ("Http:AllowedHosts:0", "mcp.example.com")
     ];
 
-    private readonly RSA _rsa = RSA.Create(2048);
+    private readonly TestJwtIssuer _issuer = new();
 
-    public void Dispose() => _rsa.Dispose();
+    public void Dispose() => _issuer.Dispose();
 
     [Theory]
     [InlineData("localhost:5000")]
@@ -72,7 +65,7 @@ public sealed class HostAllowlistTests : IDisposable
     {
         await using var app = await StartAsync(PublicBind);
 
-        using var response = await PostAsync(app, Token(), ("Host", "mcp.example.com:8443"));
+        using var response = await PostAsync(app, _issuer.Token(), ("Host", "mcp.example.com:8443"));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
     }
@@ -84,7 +77,7 @@ public sealed class HostAllowlistTests : IDisposable
     {
         await using var app = await StartAsync(PublicBind);
 
-        using var response = await PostAsync(app, Token(), ("Host", host));
+        using var response = await PostAsync(app, _issuer.Token(), ("Host", host));
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
@@ -179,7 +172,7 @@ public sealed class HostAllowlistTests : IDisposable
             ("Kestrel:Endpoints:Public:Url", url),
             ("Http:AllowedHosts:0", "mcp.example.com"));
 
-        using var response = await PostAsync(app, Token(), ("Host", host));
+        using var response = await PostAsync(app, _issuer.Token(), ("Host", host));
 
         response.StatusCode.Should().Be(expected);
     }
@@ -202,8 +195,8 @@ public sealed class HostAllowlistTests : IDisposable
         {
             ["Fabric:WorkspaceId"] = "workspace-abc",
             ["Authentication:Enabled"] = "false",
-            ["Authentication:TenantId"] = TenantId,
-            ["Authentication:ClientId"] = ClientId,
+            ["Authentication:TenantId"] = TestJwtIssuer.TenantId,
+            ["Authentication:ClientId"] = TestJwtIssuer.ClientId,
             ["Authentication:ClientSecret"] = "not-a-real-secret",
             ["AzureMonitor:ConnectionString"] = ""
         };
@@ -219,8 +212,7 @@ public sealed class HostAllowlistTests : IDisposable
             builder.Services.AddSingleton<IOnBehalfOfClient>(new StubOnBehalfOfClient());
             builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
-                options.Configuration = new OpenIdConnectConfiguration { Issuer = Authority };
-                options.Configuration.SigningKeys.Add(new RsaSecurityKey(_rsa));
+                options.Configuration = _issuer.CreateConfiguration();
                 options.ConfigurationManager = null;
             });
         });
@@ -237,15 +229,6 @@ public sealed class HostAllowlistTests : IDisposable
 
         return app;
     }
-
-    private string Token() => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
-    {
-        Issuer = Authority,
-        Audience = $"api://{ClientId}",
-        Claims = new Dictionary<string, object> { ["sub"] = "user", ["scp"] = "access_as_user" },
-        Expires = DateTime.UtcNow.AddHours(1),
-        SigningCredentials = new SigningCredentials(new RsaSecurityKey(_rsa), SecurityAlgorithms.RsaSha256)
-    });
 
     private static async Task<HttpResponseMessage> PostAsync(
         WebApplication app,
