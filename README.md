@@ -5,6 +5,8 @@
 [![NuGet](https://img.shields.io/nuget/v/Moedim.Mcp.Fabric.svg)](https://www.nuget.org/packages/Moedim.Mcp.Fabric)
 [![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)](https://github.com/kdcllc/Moedim.Mcp.Fabric/actions)
 
+Documentation site: <https://kdcllc.github.io/Moedim.Mcp.Fabric/>
+
 ![Stand With Israel](img/IStandWithIsrael.png)
 
 > "Moedim" is a Hebrew word that translates to "feast" or "appointed time." The feasts are signals and signs to help us know what is on the heart of HaShem.
@@ -24,7 +26,8 @@ If you like or are using this project to learn or start your solution, please gi
 - **Semantic Model Discovery**: List workspaces and datasets, and read tables, columns, measures and relationships.
 - **DAX Execution**: Run DAX queries against Fabric semantic models with optional dataset overrides.
 - **Aggregations & Distincts**: Built-in helpers for SUM/AVG/COUNT/MIN/MAX and distinct values.
-- **Typed Responses**: Structured content plus formatted text for queries, metadata, and distinct values.
+- **Typed Responses**: Formatted text from every tool, plus structured content for queries, metadata, and distinct values.
+- **HTTP Authentication**: Optional Entra ID token validation with the On-Behalf-Of flow, so Fabric is called as the signed-in user.
 - **Bounded Output**: Row and cell limits with truncation notices, and escaped DAX identifiers.
 - **MCP-Ready Tools**: Eleven read-only MCP tools with full metadata/description attributes for better LLM guidance.
 
@@ -50,17 +53,39 @@ Provide configuration via appsettings.json or environment variables:
 - `Fabric:QueryTimeoutSeconds` (default: `120`, range: 1-3600)
 - `Fabric:HttpTimeoutSeconds` *(deprecated)*: still validated (1-300) but no longer applied; use `Fabric:QueryTimeoutSeconds`
 
+HTTP mode only:
+
+- `Http:BindAddress` (default: `localhost`; also an IP address, `0.0.0.0`, `*` or `any`)
+- `Http:AllowedHosts` (accepted `Host` names; required for a non-loopback bind)
+- `Http:AllowedOrigins` (accepted `Origin` values besides loopback)
+- `Http:PublicBaseUrl` (externally visible base URL, for example behind a reverse proxy; an origin only, with no path, query, user info or fragment, or startup fails)
+- `Http:TrustForwardedHeaders` (default: `false`; when `true`, forwarded headers are applied only from `Http:KnownProxies` and `Http:KnownNetworks`; if both are empty, any source is trusted and a warning is logged at startup)
+- `Http:KnownProxies` (proxy IP addresses, default: empty)
+- `Http:KnownNetworks` (proxy networks in CIDR notation, default: empty)
+- `Authentication:Enabled` (default: `false`)
+- `Authentication:TenantId` and `Authentication:ClientId` (required when enabled; single tenant)
+- Exactly one of `Authentication:ClientSecret`, `Authentication:ClientCertificatePath` (with `Authentication:ClientCertificatePassword`) or `Authentication:UseManagedIdentity` (with `Authentication:ManagedIdentityClientId` for a user-assigned identity)
+- `Authentication:Instance` (default: `https://login.microsoftonline.com/`)
+- `Authentication:V1Issuer` *(optional https URI)*: outside the public cloud, v1.0 tokens are accepted only when this is set; the public cloud derives `https://sts.windows.net/{TenantId}/` itself
+- `Authentication:Audience` (default: `api://{ClientId}`)
+- `Authentication:Scope` (default: `access_as_user`)
+- `Authentication:TokenCacheSizeLimitMb` (default: `100`)
+- `Authentication:TokenCacheExpirationMinutes` (default: `60`)
+- `AzureMonitor:ConnectionString` *(optional)*: enables OpenTelemetry export to Azure Monitor
+
 Use a double underscore in environment variable names, for example `Fabric__MaxRows`.
 
 `Arrow` runs queries through the Power BI `executeDaxQueries` endpoint. Set `Json` to use `executeQueries`, for example for Push or legacy models.
 
 ### Authentication and Permissions
 
-The server authenticates with `DefaultAzureCredential` (for example, after `az login`). The signed-in identity needs:
+In stdio mode, and in HTTP mode without authentication, the server authenticates with `DefaultAzureCredential` (for example, after `az login`). With `Authentication:Enabled=true`, it calls Fabric on behalf of the user who sent the request. The identity used needs:
 
 - Read and Build permission on the semantic models it queries.
 - The tenant setting **Dataset Execute Queries REST API** enabled.
 - `Workspace.Read.All` for `list_workspaces`.
+
+On behalf of a user, if consent for the Fabric API delegated permission is missing, `list_workspaces` returns `Fabric API access was not granted for this user. An administrator must grant consent for the Fabric API delegated permission (see AppRegistrationSetup.md).`
 
 Measure expressions in metadata may require write permission on the model. Without it, the rest of the metadata is still returned where the service allows.
 
@@ -134,7 +159,7 @@ export Fabric__DefaultDatasetId="optional-default-dataset-id"
 
 #### HTTP Mode
 
-Use HTTP transport for a stateless endpoint on the local machine:
+Use HTTP transport to serve the endpoint at `/mcp`. By default it listens on the local machine without authentication:
 
 ```bash
 # Default port 5000
@@ -157,7 +182,37 @@ Or configure in your MCP client:
 }
 ```
 
-The HTTP endpoint listens on localhost only and has no authentication of its own. A request whose `Origin` header is not `localhost`, `127.0.0.1` or `[::1]` is rejected with 403. Because of the localhost binding, publishing a container port does not expose the server.
+By default the HTTP endpoint listens on localhost only and has no authentication of its own. A non-loopback `Http:BindAddress` requires `Authentication:Enabled=true` and `Http:AllowedHosts`; otherwise startup fails with exit code 1.
+
+- The `Host` header must be a loopback name for a loopback bind, else one listed in `Http:AllowedHosts`. It is checked before forwarded headers, so behind a proxy that rewrites `Host`, list the host the server receives.
+- A request whose `Origin` header is neither loopback nor listed in `Http:AllowedOrigins` is rejected with 403.
+- `GET /health` is anonymous and is not subject to host filtering.
+
+##### Authentication
+
+With `Authentication:Enabled=true`:
+
+- `/mcp` requires a Microsoft Entra ID token from the configured tenant, with the configured audience and the `Authentication:Scope` scope. A missing or invalid token gets 401 with a `WWW-Authenticate` header pointing to the protected resource metadata at `/.well-known/oauth-protected-resource/mcp`; a missing scope gets 403.
+- The token is exchanged through the On-Behalf-Of flow for Power BI and Fabric tokens. A failed exchange gets 401, or 503 with `Retry-After: 5` when Entra ID is unreachable. The server's own credential is never used instead.
+- The transport is stateless.
+
+See [AppRegistrationSetup.md](src/Moedim.Mcp.Fabric/AppRegistrationSetup.md) to create the app registration.
+
+Workspace and dataset IDs that are empty, `.`, `..` or contain `/`, `\`, `?` or `#` are rejected (`Invalid workspace id` or `Invalid dataset id`) before any request is sent.
+
+##### Containers
+
+The `Dockerfile` runs the server as a non-root user in HTTP mode on port 8080, bound to `0.0.0.0` with authentication enabled and HTTPS redirection disabled (terminate TLS at the ingress). Docker Compose reads the configuration keys from `src/Moedim.Mcp.Fabric/.env`:
+
+```bash
+docker compose up --build
+```
+
+Shell exports do not override these values; put overrides in `.env`, or pass `-e KEY=value` to `docker compose run`. The exception is `Http__AllowedHosts__0`, which is taken from the shell or `--env-file` and defaults to `localhost`. For another host, export it or set it in `.env` and run:
+
+```bash
+docker compose --env-file src/Moedim.Mcp.Fabric/.env up --build
+```
 
 For complete details on command-line options and environment variables, run:
 
@@ -171,7 +226,7 @@ Or see [QUICKSTART.md](src/Moedim.Mcp.Fabric/QUICKSTART.md).
 
 The server exposes 11 tools for interacting with Microsoft Fabric semantic models. All are annotated read-only and idempotent. `list_semantic_models` and every dataset tool accept an optional `workspaceId`, and dataset tools accept an optional `datasetId`.
 
-`query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` return structured content as well as text.
+Failures set `isError` with an `Error: ...` message. `query_semantic_model`, `get_semantic_model_metadata` and `get_distinct_values` return structured content as well as text.
 
 ### Data Query & Exploration
 
@@ -195,11 +250,11 @@ The server exposes 11 tools for interacting with Microsoft Fabric semantic model
 
 ### Metadata
 
-With the default `Arrow` endpoint, metadata comes from the DAX `INFO.VIEW.*` functions, so the model does not have to be a Push dataset. If the tables query fails, or `Fabric:QueryEndpoint` is `Json`, the tool uses the REST `/tables` endpoint, which covers Push datasets only. A failed columns, measures or relationships query is reported as a warning.
+With the default `Arrow` endpoint, metadata comes from the DAX `INFO.VIEW.*` functions, so the model does not have to be a Push dataset. If the tables query fails, or `Fabric:QueryEndpoint` is `Json`, the tool uses the REST `/tables` endpoint, which covers Push datasets only. A failed columns, measures or relationships query is reported as a warning. Query results can also carry warnings.
 
 ### Output Limits
 
-Query and distinct-value results keep at most `Fabric:MaxRows` rows, and text output says when rows were omitted. Structured query and distinct-value results also carry `truncated` and `rowLimit`. `Fabric:MaxCellLength` shortens values in the text output, not in the structured content. Query, distinct-value, metadata and workspace listings are wrapped in `<<<FABRIC_DATA (untrusted)` markers so that model text is treated as data.
+Query and distinct-value results keep at most `Fabric:MaxRows` rows, and text output says when rows were omitted. Structured query and distinct-value results also carry `truncated` and `rowLimit`. `Fabric:MaxCellLength` shortens string values in both the text output and the structured content. Text from query, distinct-value, metadata, workspace and dataset list tools, and from the dataset information tools (details, datasources, parameters, refresh history, users), is wrapped in `<<<FABRIC_DATA (untrusted)` ... `FABRIC_DATA>>>` markers so that model text is treated as data.
 
 ## Local Development
 
@@ -214,6 +269,15 @@ Debugging in VS Code: use the `.NET: Debug MCP Server` launch profile.
 
 - The NuGet package embeds the project README and uses the icon at `img/icon.png`.
 - Pack with `dotnet pack -c Release` to produce the MCP server package.
+
+## Releases and Versioning
+
+- Pull requests target `master`. There is no `dev` branch. A change under `src/` needs a `CHANGELOG.md` entry unless the pull request is labelled `skip-changelog`.
+- Releases are published only by a merge to `master`, with notes from the `[Unreleased]` section of `CHANGELOG.md`.
+- Previews are published by running the publish workflow manually from a `feat/`, `feature/` or `fix/` branch. They get a prerelease version such as `X.Y.Z-<branch-name-without-prefix>.N`; an optional `version` input overrides it and must also be a prerelease.
+- Commit prefixes set the version increment: `BREAKING CHANGE:` major, `CHANGE:` minor, others patch.
+- Every merge to `master` gets its own release run.
+- `scripts/gitversion.sh` prints the local version using GitVersion in Docker, run as the current user.
 
 ## License
 

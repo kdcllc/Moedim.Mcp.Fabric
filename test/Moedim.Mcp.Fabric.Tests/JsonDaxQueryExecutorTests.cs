@@ -85,4 +85,17 @@ public class JsonDaxQueryExecutorTests
         result.Success.Should().BeFalse();
         result.Error.Should().NotBeNullOrEmpty();
     }
+
+    [Theory]
+    [InlineData("""{"results":[{"tables":[{"columns":[{"name":"a"},{"name":"b"}],"rows":[]}]}]}""", new[] { "a", "b" })]
+    [InlineData("""{"results":[{"tables":[{"columns":[{"name":"a"}]}]}]}""", new[] { "a" })]
+    [InlineData("""{"results":[{"tables":[{"rows":[]}]}]}""", new string[0])]
+    public async Task ExecuteAsync_WithNoRows_KeepsColumnNamesFromMetadata(string json, string[] columns)
+    {
+        var (result, _) = await RunAsync(TestData.Json(json));
+
+        result.Success.Should().BeTrue(result.Error);
+        result.Result!.Rows.Should().BeEmpty();
+        result.Result.Columns.Should().Equal(columns);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Apache.Arrow;
@@ -6,7 +7,11 @@ using Apache.Arrow.Compression;
 using Apache.Arrow.Ipc;
 using Azure.Core;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
 using Moedim.Mcp.Fabric.Configuration;
+using Moedim.Mcp.Fabric.Services.Http;
 
 namespace Moedim.Mcp.Fabric.Tests;
 
@@ -158,5 +163,113 @@ internal static class TestData
         }
 
         return stream.ToArray();
+    }
+}
+
+/// <summary>A single-tenant test issuer: signs user tokens and supplies the matching validation metadata.</summary>
+internal sealed class TestJwtIssuer : IDisposable
+{
+    public const string TenantId = "11111111-1111-1111-1111-111111111111";
+    public const string ClientId = "22222222-2222-2222-2222-222222222222";
+    public const string Audience = $"api://{ClientId}";
+    public const string Authority = $"https://login.microsoftonline.com/{TenantId}/v2.0";
+
+    private readonly RSA _rsa = RSA.Create(2048);
+
+    public void Dispose() => _rsa.Dispose();
+
+    public OpenIdConnectConfiguration CreateConfiguration(string metadataIssuer = Authority)
+    {
+        var configuration = new OpenIdConnectConfiguration { Issuer = metadataIssuer };
+        configuration.SigningKeys.Add(new RsaSecurityKey(_rsa));
+        return configuration;
+    }
+
+    /// <summary>A token signed by this issuer's key; valid unless an argument says otherwise.</summary>
+    /// <param name="subject">The sub claim.</param>
+    /// <param name="issuer">The iss claim.</param>
+    /// <param name="audience">The aud claim.</param>
+    /// <param name="scope">The scp claim, or null to omit it.</param>
+    /// <param name="expires">The expiry; the token starts an hour (and a minute) before it.</param>
+    public string Token(
+        string subject = "user",
+        string issuer = Authority,
+        string audience = Audience,
+        string? scope = "access_as_user",
+        DateTime? expires = null)
+        => new JsonWebTokenHandler().CreateToken(Descriptor(
+            subject,
+            new SigningCredentials(new RsaSecurityKey(_rsa), SecurityAlgorithms.RsaSha256),
+            issuer,
+            audience,
+            scope,
+            expires));
+
+    /// <summary>The same claims as <see cref="Token"/> with no signature (alg: none).</summary>
+    public static string UnsignedToken(string subject = "user")
+        => new JsonWebTokenHandler().CreateToken(Descriptor(subject, signingCredentials: null));
+
+    private static SecurityTokenDescriptor Descriptor(
+        string subject,
+        SigningCredentials? signingCredentials,
+        string issuer = Authority,
+        string audience = Audience,
+        string? scope = "access_as_user",
+        DateTime? expires = null)
+    {
+        var expiry = expires ?? DateTime.UtcNow.AddHours(1);
+        var claims = new Dictionary<string, object> { ["sub"] = subject };
+        if (scope is not null)
+        {
+            claims["scp"] = scope;
+        }
+
+        return new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Audience = audience,
+            Claims = claims,
+            IssuedAt = expiry.AddMinutes(-61),
+            NotBefore = expiry.AddMinutes(-61),
+            Expires = expiry,
+            SigningCredentials = signingCredentials
+        };
+    }
+}
+
+internal sealed record OnBehalfOfCall(string Subject, string Scope, bool ForceRefresh);
+
+/// <summary>
+/// Fake On-Behalf-Of client whose tokens name the user (the assertion's sub claim) and the audience:
+/// obo-{powerbi|fabric}-token-for-{sub}, with a -refreshed suffix when the cache was bypassed.
+/// </summary>
+internal sealed class PerUserOnBehalfOfClient : IOnBehalfOfClient
+{
+    public const string PowerBiScope = "https://analysis.windows.net/powerbi/api/.default";
+    public const string FabricScope = "https://api.fabric.microsoft.com/.default";
+
+    public List<OnBehalfOfCall> Calls { get; } = [];
+
+    /// <summary>Returns the exception to fail a scope's exchange with, or null to issue a token.</summary>
+    public Func<string, Exception?>? FailureForScope { get; set; }
+
+    public Task<AccessToken> AcquireTokenOnBehalfOfAsync(
+        string userAssertion,
+        IReadOnlyList<string> scopes,
+        bool forceRefresh,
+        CancellationToken cancellationToken)
+    {
+        var subject = new JsonWebToken(userAssertion).Subject;
+        var scope = string.Join(' ', scopes);
+        Calls.Add(new OnBehalfOfCall(subject, scope, forceRefresh));
+
+        if (FailureForScope?.Invoke(scope) is { } failure)
+        {
+            return Task.FromException<AccessToken>(failure);
+        }
+
+        var audience = scope == FabricScope ? "fabric" : "powerbi";
+        var suffix = forceRefresh ? "-refreshed" : string.Empty;
+        return Task.FromResult(new AccessToken($"obo-{audience}-token-for-{subject}{suffix}", DateTimeOffset.UtcNow.AddHours(1)));
     }
 }

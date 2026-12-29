@@ -3,8 +3,10 @@
 @endpoint = {{host}}/mcp
 
 ### Initialize MCP Session
-# The server is stateless; all requests are POSTed to the MCP endpoint
+# Requests are POSTed to the MCP endpoint. The server is stateless only when Authentication:Enabled=true;
+# in that mode, add the Authorization header below to every request.
 POST {{endpoint}}
+# Authorization: Bearer {{token}}
 Content-Type: application/json
 Accept: application/json, text/event-stream
 

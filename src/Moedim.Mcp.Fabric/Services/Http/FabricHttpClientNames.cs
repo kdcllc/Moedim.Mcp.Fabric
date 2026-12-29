@@ -14,4 +14,9 @@ public static class FabricHttpClientNames
     /// The Fabric Core REST API client.
     /// </summary>
     public const string FabricCore = "FabricCoreAPI";
+
+    /// <summary>
+    /// The service key of the <see cref="Azure.Core.TokenCredential"/> that authenticates these clients.
+    /// </summary>
+    public const string OutboundCredentialKey = "fabric-outbound";
 }

@@ -1,97 +1,141 @@
 name: "Publish CI/CD"
 
-# Controls when the workflow will run
+# Releases: one per push (merge) to master.
+# Previews: manual dispatch from a feat/, feature/ or fix/ branch.
 on:
+  push:
+    branches: [master]
+
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version override (leave empty to use GitVersion)'
+        description: 'Preview version override, e.g. 1.2.0-rc.1 (leave empty to use GitVersion)'
         required: false
         type: string
 
-  push:
-    branches:
-      - dev
-      - master
+concurrency:
+  # Each merge to master gets its own group so no release is dropped; previews queue per branch.
+  group: publish-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: false
 
-  pull_request:
-    branches:
-      - dev
-      - master
-    types:
-      - closed
+permissions: {}
 
-# environment vars
 env:
   configuration: Release
   solution: Moedim.Mcp.Fabric.sln
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the dispatch branch
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && ! [[ "$GITHUB_REF" =~ ^refs/heads/(feat|feature|fix)/ ]]; then
+            echo "::error::Previews are published from feat/, feature/ or fix/ branches; releases come from merges to master."
+            exit 1
+          fi
+
   build:
-    # The type of runner that the job will run on
+    needs: guard
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
       contents: read
     outputs:
-      Version: ${{ steps.gitversion.outputs.semVer }}
-      CommitsSinceVersionSource: ${{ steps.gitversion.outputs.CommitsSinceVersionSource }}
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+      version: ${{ steps.version.outputs.version }}
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # to fetch all history for all tags and branches
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
 
-      # https://github.com/GitTools/actions/blob/main/docs/examples/github/gitversion/setup.md#usage-examples
       - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v3.2.1
+        uses: gittools/actions/gitversion/setup@v4.7.2
         with:
-         versionSpec: '6.5.x'
+          versionSpec: '6.5.x'
 
-      # https://github.com/GitTools/actions/blob/main/docs/examples/github/gitversion/execute/usage-examples.md
       - name: Use GitVersion
         id: gitversion
-        uses: gittools/actions/gitversion/execute@v3.2.1
+        uses: gittools/actions/gitversion/execute@v4.7.2
 
-      - name: Display GitVersion outputs
+      - name: Resolve version
+        id: version
+        env:
+          OVERRIDE: ${{ inputs.version }}
+          CALCULATED: ${{ steps.gitversion.outputs.semVer }}
         run: |
-          echo "ShortSha: ${{ steps.gitversion.outputs.shortSha }}"
-          echo "NuGetVersionV2: ${{ steps.gitversion.outputs.semVer }}"
-          echo "VersionSourceSha: ${{ steps.gitversion.outputs.versionSourceSha }}"
-          echo "CommitsSinceVersionSource: ${{ steps.gitversion.outputs.commitsSinceVersionSource }}"
-          echo "CommitDate: ${{ steps.gitversion.outputs.preReleaseTagWithDash }}"
+          version="${OVERRIDE:-$CALCULATED}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$version' is not a valid version"
+            exit 1
+          fi
+          # A stable version can only come from a merge to master.
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$version" != *-* ]]; then
+            echo "::error::Preview version $version needs a prerelease suffix; releases come from merges to master."
+            exit 1
+          fi
+          tags=$(git ls-remote --tags origin "refs/tags/$version")
+          if [[ -n "$tags" ]]; then
+            echo "::error::Version $version is already released"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
 
-      - name: Clear Nuget Feeds
-        run: dotnet nuget locals --clear all
+      - name: Check the changelog has an Unreleased section
+        if: github.event_name == 'push'
+        run: |
+          if ! grep -qx '## \[Unreleased\]' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no ## [Unreleased] section"
+            exit 1
+          fi
 
       - name: Restore dependencies
         run: dotnet restore ${{ env.solution }} -v quiet
 
       - name: Build
-        run:
-          dotnet build ${{ env.solution }} --configuration ${{ env.configuration }} -p:Version=${{ steps.gitversion.outputs.semVer }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: dotnet build ${{ env.solution }} --configuration ${{ env.configuration }} --no-restore -p:Version="$VERSION"
+
       - name: Test
-        run: dotnet test --no-build -c Release --verbosity normal
+        run: dotnet test --no-build -c Release
 
       - name: Stamp server.json version
         env:
-          VERSION: ${{ steps.gitversion.outputs.semVer }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           file=src/Moedim.Mcp.Fabric/.mcp/server.json
           jq --arg v "$VERSION" '.version = $v | .packages[0].version = $v' "$file" > "$file.tmp"
           mv "$file.tmp" "$file"
 
-      - name: Package Moedim.Mcp.Fabric.sln
-        run: |
-          dotnet pack src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj --configuration ${{ env.configuration }} -p:Version=${{ steps.gitversion.outputs.semVer }} -o packages
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: dotnet pack src/Moedim.Mcp.Fabric/Moedim.Mcp.Fabric.csproj --configuration ${{ env.configuration }} -p:Version="$VERSION" -o packages
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages
+          path: packages/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # NuGet trusted publishing (OIDC)
+    steps:
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages
+          path: packages
 
       - name: NuGet login (OIDC → temp API key)
         uses: nuget/login@v1
@@ -100,36 +144,70 @@ jobs:
           user: ${{ vars.NUGET_USER }}
 
       - name: Publish to NuGet.org (Trusted Publishing)
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
-          echo "📦 Publishing version: ${{ steps.gitversion.outputs.semVer }}"
-
           for package in packages/*.nupkg; do
             echo "Publishing $package..."
             dotnet nuget push "$package" \
-              --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
+              --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done
 
-  tag:
+  release:
+    needs: [build, publish]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
-      actions: read
-    needs: [build]
+      contents: write # GitHub release, tag and changelog rotation
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Display GitVersion outputs
-        run: |
-          echo "Version: ${{ needs.build.outputs.Version }}"
-          echo "CommitsSinceVersionSource: ${{ needs.build.outputs.CommitsSinceVersionSource }}"
-
-      - name: Create Tag and Release
-        id: create_release
-        uses: actions/create-release@v1.1.1
-        if: needs.build.outputs.CommitsSinceVersionSource > 0 # only create a release if there has been a commit
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # this token is provided by actions not need to create
+      - uses: actions/checkout@v5
         with:
-          tag_name: ${{ needs.build.outputs.Version }}
-          release_name: Release ${{ needs.build.outputs.Version }}
+          fetch-depth: 0
+
+      - name: Create preview release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          gh release create "$VERSION" --prerelease --target "${{ github.sha }}" --generate-notes
+
+      - name: Extract release notes
+        if: github.event_name == 'push'
+        run: |
+          if ! grep -qx '## \[Unreleased\]' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no ## [Unreleased] section"
+            exit 1
+          fi
+          awk '/^## \[Unreleased\]$/ { found = 1; next }
+               found && /^## / { exit }
+               found' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "No changelog entries for this release." > notes.md
+          fi
+
+      - name: Create release
+        if: github.event_name == 'push'
+        run: |
+          gh release create "$VERSION" --target ${{ github.sha }} --title "Release $VERSION" --notes-file notes.md --generate-notes
+
+      - name: Rotate the changelog
+        if: github.event_name == 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Rotate on top of the latest master; only the entries in notes.md (this release) move.
+          for _ in 1 2; do
+            git fetch origin master
+            git reset --hard origin/master
+            bash scripts/rotate-changelog.sh CHANGELOG.md "$VERSION" "$(date -u +%F)" notes.md
+            if git diff --quiet -- CHANGELOG.md; then
+              exit 0
+            fi
+            git commit -m "CHORE: Release notes for $VERSION [skip ci]" CHANGELOG.md
+            if git push origin HEAD:master; then
+              exit 0
+            fi
+          done
+          echo "::warning::Could not push the changelog rotation for $VERSION to master (branch protection or concurrent pushes)."

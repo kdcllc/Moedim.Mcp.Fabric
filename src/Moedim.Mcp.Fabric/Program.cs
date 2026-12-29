@@ -1,9 +1,8 @@
 using DotNetEnv.Configuration;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moedim.Mcp.Fabric.Extensions;
 using Moedim.Mcp.Fabric.Tools;
 
@@ -19,52 +18,28 @@ if (config.ShowHelp)
 // Create appropriate builder based on transport mode
 if (config.UseHttp)
 {
-    var builder = WebApplication.CreateBuilder(args);
-
-    // Load environment variables from .env file
-    builder.Configuration.AddDotNetEnv();
-
-    // Configure logging based on transport mode
-    builder.Logging.AddConsole();
-
-    // Register Fabric services for dependency injection
-    builder.Services.AddFabricSemanticModel(builder.Configuration);
-
-    // Configure MCP server with HTTP transport
-    builder.Services
-        .AddMcpServer()
-        .WithHttpTransport()
-        .WithTools<FabricSemanticModelTools>();
-
-    // Configure HTTP port via environment or directly on webhost settings
-    builder.WebHost.ConfigureKestrel(options =>
+    try
     {
-        options.ListenLocalhost(config.Port);
-    });
+        await using var webApp = HttpHostExtensions.BuildFabricHttpApp(args, config.Port, config.DisableHttpsRedirect);
 
-    var webApp = builder.Build();
+        // Validate before the host starts, so that it does not log the failure with a stack trace.
+        if (webApp.Services.GetService<IAsyncStartupValidator>() is { } validator)
+        {
+            await validator.ValidateAsync(CancellationToken.None);
+        }
 
-    // Configure HTTPS redirection for production
-    if (!config.DisableHttpsRedirect && !webApp.Environment.IsDevelopment())
-    {
-        webApp.UseHttpsRedirection();
+
+        await webApp.RunAsync();
     }
+    catch (Exception ex) when (HttpHostExtensions.GetStartupValidationErrors(ex) is not null)
+    {
+        foreach (var error in HttpHostExtensions.GetStartupValidationErrors(ex)!)
+        {
+            Console.Error.WriteLine(error);
+        }
 
-    // Reject browser requests from non-local origins (DNS rebinding protection)
-    webApp.UseLocalOriginGuard();
-
-    // Enable routing
-    webApp.UseRouting();
-
-    // Map MCP endpoint
-    webApp.MapMcp("/mcp");
-
-    Console.WriteLine($"Fabric Semantic Model MCP Server initialized [HTTP Mode]");
-    Console.WriteLine($"Endpoint: http://localhost:{config.Port}/mcp");
-    Console.WriteLine($"HTTPS Redirection: {(!config.DisableHttpsRedirect && !webApp.Environment.IsDevelopment() ? "Enabled" : "Disabled")}");
-    Console.WriteLine($"Available tools: {string.Join(", ", ToolCatalog.GetToolNames())}");
-
-    await webApp.RunAsync();
+        return 1;
+    }
 }
 else
 {
@@ -139,7 +114,7 @@ static void ShowHelp()
     Console.WriteLine();
     Console.WriteLine("Transport Mode Options:");
     Console.WriteLine("  --stdio                    Use stdio transport (default)");
-    Console.WriteLine("  --http                     Use HTTP/SSE transport (stateless mode)");
+    Console.WriteLine("  --http                     Use HTTP transport (stateless when Authentication:Enabled=true)");
     Console.WriteLine();
     Console.WriteLine("HTTP Mode Options:");
     Console.WriteLine("  --port, -p <number>        Port number for HTTP server (default: 5000, range: 1-65535)");
@@ -157,6 +132,8 @@ static void ShowHelp()
     Console.WriteLine("  Fabric:MaxRows            Maximum rows returned by a query (default: 500, range: 1-100000)");
     Console.WriteLine("  Fabric:MaxCellLength      Maximum length of a formatted cell (default: 500, range: 16-100000)");
     Console.WriteLine("  Fabric:QueryTimeoutSeconds  DAX query timeout in seconds (default: 120, range: 1-3600)");
+    Console.WriteLine("  Http__BindAddress         HTTP bind address (default: localhost); non-loopback requires authentication");
+    Console.WriteLine("  Authentication__Enabled   Require Entra ID bearer tokens in HTTP mode (default: false)");
     Console.WriteLine("  Use a double underscore in environment variable names, e.g. Fabric__WorkspaceId");
     Console.WriteLine();
     Console.WriteLine("Examples:");

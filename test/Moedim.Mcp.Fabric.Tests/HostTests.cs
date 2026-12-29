@@ -24,12 +24,20 @@ public class HostTests
             "list_workspaces",
             "query_semantic_model");
 
-    private static async Task<(int Status, bool NextCalled)> InvokeAsync(string? origin)
+    private static async Task<(int Status, bool NextCalled)> InvokeAsync(string? origin, string[]? allowedOrigins = null)
     {
         var called = false;
         await using var services = new ServiceCollection().BuildServiceProvider();
         var app = new ApplicationBuilder(services);
-        app.UseLocalOriginGuard();
+        if (allowedOrigins is null)
+        {
+            app.UseLocalOriginGuard();
+        }
+        else
+        {
+            app.UseLocalOriginGuard(allowedOrigins);
+        }
+
         app.Run(_ =>
         {
             called = true;
@@ -65,6 +73,34 @@ public class HostTests
     public async Task UseLocalOriginGuard_WithForeignOrigin_Returns403(string origin)
     {
         var (status, called) = await InvokeAsync(origin);
+
+        called.Should().BeFalse();
+        status.Should().Be(403);
+    }
+
+    [Theory]
+    [InlineData("https://app.example")]
+    [InlineData("HTTPS://APP.EXAMPLE")]
+    [InlineData("https://app.example:443")]
+    [InlineData("http://tools.example:8080")]
+    [InlineData("http://localhost:3000")]
+    public async Task UseLocalOriginGuard_WithAllowedOrLocalOrigin_CallsNext(string origin)
+    {
+        var (status, called) = await InvokeAsync(origin, ["https://App.Example/", "http://tools.example:8080"]);
+
+        called.Should().BeTrue();
+        status.Should().Be(200);
+    }
+
+    [Theory]
+    [InlineData("http://app.example")]
+    [InlineData("https://app.example:8443")]
+    [InlineData("https://app.example.evil.example")]
+    [InlineData("https://sub.app.example")]
+    [InlineData("null")]
+    public async Task UseLocalOriginGuard_WithOriginNotInAllowedList_Returns403(string origin)
+    {
+        var (status, called) = await InvokeAsync(origin, ["https://app.example", "not a uri"]);
 
         called.Should().BeFalse();
         status.Should().Be(403);

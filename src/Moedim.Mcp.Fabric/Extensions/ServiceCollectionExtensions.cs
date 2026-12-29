@@ -46,6 +46,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<TokenCredential>(_ => new DefaultAzureCredential());
         services.TryAddSingleton(sp => new CachingTokenCredential(sp.GetRequiredService<TokenCredential>()));
 
+        // TryAdd, so that an earlier AddFabricOnBehalfOf keeps its per-user credential.
+        services.TryAddKeyedSingleton<TokenCredential>(
+            FabricHttpClientNames.OutboundCredentialKey,
+            (sp, _) => sp.GetRequiredService<CachingTokenCredential>());
+
         services.AddFabricHttpClient(FabricHttpClientNames.PowerBi, options => options.ApiBaseUrl, PowerBiScope);
         services.AddFabricHttpClient(FabricHttpClientNames.FabricCore, options => options.FabricApiBaseUrl, FabricCoreScope);
 
@@ -57,6 +62,36 @@ public static class ServiceCollectionExtensions
                 : sp.GetRequiredService<ArrowDaxQueryExecutor>());
 
         services.AddScoped<IFabricSemanticModelService, FabricSemanticModelService>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Switches the outbound Fabric and Power BI calls to the On-Behalf-Of flow, so they run as the user of the
+    /// current HTTP request. May be called before or after <see cref="AddFabricSemanticModel"/>.
+    /// </summary>
+    /// <param name="services">The service collection</param>
+    /// <param name="configuration">Application configuration; the Authentication section is bound</param>
+    /// <returns>The service collection for chaining</returns>
+    public static IServiceCollection AddFabricOnBehalfOf(
+        this IServiceCollection services,
+        IConfiguration configuration)
+    {
+        services
+            .AddOptions<FabricAuthOptions>()
+            .Bind(configuration.GetSection(FabricAuthOptions.SectionName))
+            .ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<FabricAuthOptions>, FabricAuthOptionsValidator>());
+
+        services.AddHttpContextAccessor();
+        services.TryAddSingleton<IUserAssertionAccessor, HttpContextUserAssertionAccessor>();
+        services.TryAddSingleton<IOnBehalfOfClient, MsalOnBehalfOfClient>();
+        services.TryAddSingleton<OnBehalfOfTokenCredential>();
+
+        services.RemoveAllKeyed<TokenCredential>(FabricHttpClientNames.OutboundCredentialKey);
+        services.AddKeyedSingleton<TokenCredential>(
+            FabricHttpClientNames.OutboundCredentialKey,
+            (sp, _) => sp.GetRequiredService<OnBehalfOfTokenCredential>());
 
         return services;
     }
@@ -84,7 +119,9 @@ public static class ServiceCollectionExtensions
 
         // Handlers run in registration order: resilience is outer, so every retry re-enters the auth handler.
         builder.AddStandardResilienceHandler().Configure(ConfigureResilience);
-        builder.AddHttpMessageHandler(sp => new FabricAuthHandler(sp.GetRequiredService<CachingTokenCredential>(), scope));
+        builder.AddHttpMessageHandler(sp => new FabricAuthHandler(
+            sp.GetRequiredKeyedService<TokenCredential>(FabricHttpClientNames.OutboundCredentialKey),
+            scope));
     }
 
     /// <summary>

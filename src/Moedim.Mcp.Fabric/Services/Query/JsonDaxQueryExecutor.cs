@@ -32,10 +32,15 @@ public sealed class JsonDaxQueryExecutor : IDaxQueryExecutor
     public async Task<DaxExecutionResult> ExecuteAsync(DaxExecutionRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (ResourceIds.Error(request.WorkspaceId, request.DatasetId) is { } invalid)
+        {
+            return Failure(invalid, null);
+        }
+
         int? statusCode = null;
         try
         {
-            var url = $"{_apiBaseUrl}/groups/{request.WorkspaceId}/datasets/{request.DatasetId}/executeQueries";
+            var url = $"{_apiBaseUrl}/groups/{Uri.EscapeDataString(request.WorkspaceId)}/datasets/{Uri.EscapeDataString(request.DatasetId)}/executeQueries";
             var body = new
             {
                 queries = new[] { new { query = request.Query } },
@@ -144,11 +149,6 @@ public sealed class JsonDaxQueryExecutor : IDaxQueryExecutor
             }
         }
 
-        if (rowsAvailable == 0)
-        {
-            return Empty(rowLimit, statusCode);
-        }
-
         var result = new QueryResult
         {
             Columns = columnNames,
@@ -160,6 +160,7 @@ public sealed class JsonDaxQueryExecutor : IDaxQueryExecutor
         return new DaxExecutionResult { Success = true, Result = result, StatusCode = statusCode };
     }
 
+    // Without a table there is no column metadata, so no column names are reported.
     private static DaxExecutionResult Empty(int rowLimit, int statusCode)
         => new() { Success = true, Result = new QueryResult { RowLimit = rowLimit }, StatusCode = statusCode };
 
@@ -178,4 +179,20 @@ public sealed class JsonDaxQueryExecutor : IDaxQueryExecutor
             _ => element.GetRawText()
         };
     }
+}
+
+/// <summary>
+/// Validates the ids that become URL path segments.
+/// </summary>
+internal static class ResourceIds
+{
+    public static string? Error(string workspaceId, string datasetId)
+        => WorkspaceError(workspaceId) ?? (IsValid(datasetId) ? null : "Invalid dataset id");
+
+    public static string? WorkspaceError(string workspaceId)
+        => IsValid(workspaceId) ? null : "Invalid workspace id";
+
+    // Dot segments are collapsed by URI normalisation even when escaped, so they would change the path.
+    private static bool IsValid(string? id)
+        => id is not (null or "" or "." or "..") && id.AsSpan().IndexOfAny("/\\?#") < 0;
 }

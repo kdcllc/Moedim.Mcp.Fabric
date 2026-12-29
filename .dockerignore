@@ -1,0 +1,11 @@
+**/bin
+**/obj
+**/.env
+**/.env.*
+.git
+_memory
+_kit
+.claude
+TestResults
+test/**/TestResults
+*.user

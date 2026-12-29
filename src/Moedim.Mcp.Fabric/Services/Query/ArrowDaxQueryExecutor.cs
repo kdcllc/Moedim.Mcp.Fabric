@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -16,6 +17,12 @@ namespace Moedim.Mcp.Fabric.Services.Query;
 /// </summary>
 public sealed class ArrowDaxQueryExecutor : IDaxQueryExecutor
 {
+    private const long MaxBytesPerCell = 64 * 1024;
+    private const long MaxBodyBytes = 256 * 1024 * 1024;
+    private const byte SchemaHeader = 1;
+    private const byte DictionaryBatchHeader = 2;
+    private const byte RecordBatchHeader = 3;
+
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly string _apiBaseUrl;
     private readonly int _queryTimeoutSeconds;
@@ -38,10 +45,15 @@ public sealed class ArrowDaxQueryExecutor : IDaxQueryExecutor
     public async Task<DaxExecutionResult> ExecuteAsync(DaxExecutionRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (ResourceIds.Error(request.WorkspaceId, request.DatasetId) is { } invalid)
+        {
+            return Failure(invalid, null);
+        }
+
         int? statusCode = null;
         try
         {
-            var url = $"{_apiBaseUrl}/groups/{request.WorkspaceId}/datasets/{request.DatasetId}/executeDaxQueries";
+            var url = $"{_apiBaseUrl}/groups/{Uri.EscapeDataString(request.WorkspaceId)}/datasets/{Uri.EscapeDataString(request.DatasetId)}/executeDaxQueries";
             var body = new
             {
                 query = request.Query,
@@ -88,54 +100,262 @@ public sealed class ArrowDaxQueryExecutor : IDaxQueryExecutor
         // The body is one or more concatenated IPC streams: one per EVALUATE, possibly followed by an error rowset.
         while (stream.Position < stream.Length)
         {
-            using var reader = new ArrowStreamReader(stream, new CompressionCodecFactory(), leaveOpen: true);
-            var batch = await reader.ReadNextRecordBatchAsync(cancellationToken);
-            var schema = reader.Schema;
+            var start = stream.Position;
+            var rest = bytes.AsSpan((int)start);
 
-            // A stream holding only the end-of-stream marker has no schema.
-            if (schema is null)
+            // A stream holding only the end-of-stream marker has no schema; step over it without a reader.
+            var marker = EndOfStreamMarkerLength(rest);
+            if (marker > 0)
             {
+                stream.Position += marker;
                 continue;
             }
 
-            if (schema.Metadata is { } metadata
-                && metadata.TryGetValue("IsError", out var isError)
-                && string.Equals(isError, "true", StringComparison.OrdinalIgnoreCase))
+            using var reader = new ArrowStreamReader(stream, new CompressionCodecFactory(), leaveOpen: true);
+            Schema? schema = null;
+            try
             {
-                using (batch)
-                {
-                    return Failure(ErrorMessage(metadata, batch), statusCode);
-                }
-            }
+                // Checked first because the reader allocates whatever length the stream claims.
+                var schemaLength = CheckSchemaMessage(rest);
 
-            // Only the first data rowset is returned; later streams are still read to surface errors.
-            var isFirst = result is null;
-            var current = new QueryResult { Columns = schema.FieldsList.Select(field => field.Name).ToList(), RowLimit = rowLimit };
+                // Read before the first batch, so a damaged error rowset is still recognised.
+                schema = reader.Schema ?? throw new InvalidDataException();
+                var cap = Math.Min(MaxBodyBytes, Math.Max(rowLimit, 1L) * Math.Max(schema.FieldsList.Count, 1) * MaxBytesPerCell);
+                CheckBatchMessages(rest[schemaLength..], cap);
+                var batch = await reader.ReadNextRecordBatchAsync(cancellationToken);
 
-            while (batch is not null)
-            {
-                using (batch)
+                if (IsErrorRowset(schema))
                 {
-                    if (isFirst)
+                    using (batch)
                     {
-                        AddRows(current, batch);
+                        return Failure(ErrorMessage(schema.Metadata, batch), statusCode);
                     }
                 }
 
-                batch = await reader.ReadNextRecordBatchAsync(cancellationToken);
-            }
+                // Only the first data rowset is returned; later streams are still read to surface errors.
+                var isFirst = result is null;
+                var current = new QueryResult { Columns = schema.FieldsList.Select(field => field.Name).ToList(), RowLimit = rowLimit };
 
-            // Without rows the result carries no columns either.
-            if (current.Rows.Count == 0)
+                while (batch is not null)
+                {
+                    using (batch)
+                    {
+                        if (isFirst)
+                        {
+                            AddRows(current, batch);
+                        }
+                    }
+
+                    batch = await reader.ReadNextRecordBatchAsync(cancellationToken);
+                }
+
+                result ??= current;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentOutOfRangeException or IOException or InvalidOperationException)
             {
-                current.Columns.Clear();
+                // An error rowset whose body is damaged is still an error.
+                if (schema is not null && IsErrorRowset(schema))
+                {
+                    return Failure(ErrorMessage(schema.Metadata, null), statusCode);
+                }
+
+                if (result is null)
+                {
+                    return Failure("The query response could not be decoded", statusCode);
+                }
+
+                result.Warnings.Add("part of the response after the first result could not be decoded and was ignored");
+                break;
             }
 
-            result ??= current;
+            if (stream.Position <= start)
+            {
+                break;
+            }
         }
 
         return new DaxExecutionResult { Success = true, Result = result ?? new QueryResult { RowLimit = rowLimit }, StatusCode = statusCode };
     }
+
+    // The continuation marker followed by a zero length, or the older form holding only the zero length.
+    private static int EndOfStreamMarkerLength(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 4 && BinaryPrimitives.ReadInt32LittleEndian(bytes) == 0)
+        {
+            return 4;
+        }
+
+        return bytes.Length >= 8
+            && BinaryPrimitives.ReadInt32LittleEndian(bytes) == -1
+            && BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]) == 0
+                ? 8
+                : 0;
+    }
+
+    // The length of the leading schema message, which carries no body.
+    private static int CheckSchemaMessage(ReadOnlySpan<byte> bytes)
+    {
+        if (!TryReadMessage(bytes, out var metadata, out var bodyStart, out var bodyLength)
+            || HeaderType(metadata) != SchemaHeader
+            || bodyLength != 0)
+        {
+            throw new InvalidDataException();
+        }
+
+        return bodyStart;
+    }
+
+    // Walks the rest of one IPC stream and rejects any allocation beyond the cap before the reader makes it.
+    private static void CheckBatchMessages(ReadOnlySpan<byte> bytes, long cap)
+    {
+        while (TryReadMessage(bytes, out var metadata, out var bodyStart, out var bodyLength))
+        {
+            if (bodyLength > cap)
+            {
+                throw new InvalidDataException();
+            }
+
+            CheckUncompressedSize(metadata, bytes.Slice(bodyStart, (int)bodyLength), cap);
+            bytes = bytes[(bodyStart + (int)bodyLength)..];
+        }
+    }
+
+    // False at the end of the stream; throws when a claimed length does not fit in the remaining bytes.
+    private static bool TryReadMessage(
+        ReadOnlySpan<byte> bytes, out ReadOnlySpan<byte> metadata, out int bodyStart, out long bodyLength)
+    {
+        metadata = default;
+        bodyStart = 0;
+        bodyLength = 0;
+        var prefix = bytes.Length >= 4 && BinaryPrimitives.ReadInt32LittleEndian(bytes) == -1 ? 8 : 4;
+        if (bytes.Length < prefix)
+        {
+            return false;
+        }
+
+        var length = BinaryPrimitives.ReadInt32LittleEndian(bytes[(prefix - 4)..]);
+        if (length == 0)
+        {
+            return false;
+        }
+
+        if (length < 0 || length > bytes.Length - prefix)
+        {
+            throw new InvalidDataException();
+        }
+
+        metadata = bytes.Slice(prefix, length);
+        bodyStart = prefix + length;
+
+        // Message.bodyLength is the fourth field of the flatbuffer table.
+        var position = Field(metadata, Table(metadata, 0), 3, sizeof(long));
+        bodyLength = position == 0 ? 0 : BinaryPrimitives.ReadInt64LittleEndian(metadata[position..]);
+        if (bodyLength < 0 || bodyLength > bytes.Length - bodyStart)
+        {
+            throw new InvalidDataException();
+        }
+
+        return true;
+    }
+
+    private static byte HeaderType(ReadOnlySpan<byte> metadata)
+    {
+        var position = Field(metadata, Table(metadata, 0), 1, sizeof(byte));
+        return position == 0 ? (byte)0 : metadata[position];
+    }
+
+    // A compressed buffer starts with its uncompressed size, which the reader allocates.
+    private static void CheckUncompressedSize(ReadOnlySpan<byte> metadata, ReadOnlySpan<byte> body, long cap)
+    {
+        var type = HeaderType(metadata);
+        if (type is not (RecordBatchHeader or DictionaryBatchHeader))
+        {
+            return;
+        }
+
+        var header = Field(metadata, Table(metadata, 0), 2, sizeof(int));
+        if (header == 0)
+        {
+            throw new InvalidDataException();
+        }
+
+        var batch = Table(metadata, header);
+        if (type == DictionaryBatchHeader)
+        {
+            var data = Field(metadata, batch, 1, sizeof(int));
+            batch = data == 0 ? throw new InvalidDataException() : Table(metadata, data);
+        }
+
+        // RecordBatch.compression is the fourth field and RecordBatch.buffers the third.
+        var buffers = Field(metadata, batch, 2, sizeof(int));
+        if (Field(metadata, batch, 3, sizeof(int)) == 0 || buffers == 0)
+        {
+            return;
+        }
+
+        var vector = Table(metadata, buffers);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(metadata[vector..]);
+        long total = 0;
+        for (var i = 0; i < count; i++)
+        {
+            // Each buffer is a pair of 64-bit values: offset and length within the body.
+            var entry = metadata[(vector + 4 + (i * 16))..];
+            var offset = BinaryPrimitives.ReadInt64LittleEndian(entry);
+            var length = BinaryPrimitives.ReadInt64LittleEndian(entry[8..]);
+            if (length == 0)
+            {
+                continue;
+            }
+
+            if (offset < 0 || length < 8 || offset > body.Length - length)
+            {
+                throw new InvalidDataException();
+            }
+
+            // -1 marks a buffer stored uncompressed.
+            var size = BinaryPrimitives.ReadInt64LittleEndian(body[(int)offset..]);
+            if (size == -1)
+            {
+                size = length - 8;
+            }
+
+            if (size < 0 || size > cap - total)
+            {
+                throw new InvalidDataException();
+            }
+
+            total += size;
+        }
+    }
+
+    // Follows the flatbuffer offset stored at the position.
+    private static int Table(ReadOnlySpan<byte> buffer, int position)
+        => position + BinaryPrimitives.ReadInt32LittleEndian(buffer[position..]);
+
+    // The position of a table field, or 0 when the field is absent. The whole field must lie inside the buffer.
+    private static int Field(ReadOnlySpan<byte> buffer, int table, int index, int width)
+    {
+        var vtable = table - BinaryPrimitives.ReadInt32LittleEndian(buffer[table..]);
+        var entry = 4 + (index * 2);
+        if (entry + 2 > BinaryPrimitives.ReadUInt16LittleEndian(buffer[vtable..]))
+        {
+            return 0;
+        }
+
+        var offset = BinaryPrimitives.ReadUInt16LittleEndian(buffer[(vtable + entry)..]);
+        if (offset == 0)
+        {
+            return 0;
+        }
+
+        var position = (long)table + offset;
+        return position >= 0 && position <= buffer.Length - width ? (int)position : throw new InvalidDataException();
+    }
+
+    private static bool IsErrorRowset(Schema schema)
+        => schema.Metadata is { } metadata
+            && metadata.TryGetValue("IsError", out var isError)
+            && string.Equals(isError, "true", StringComparison.OrdinalIgnoreCase);
 
     private static void AddRows(QueryResult result, RecordBatch batch)
     {
