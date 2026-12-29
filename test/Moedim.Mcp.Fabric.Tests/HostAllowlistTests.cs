@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -145,6 +146,54 @@ public sealed class HostAllowlistTests : IDisposable
         HttpHostExtensions.GetStartupValidationErrors(exception)
             .Should().Contain(message => message.Contains("TenantId"))
             .And.OnlyHaveUniqueItems();
+    }
+
+    // Backlog B21
+    [Theory]
+    [InlineData("evil.example", "mcp.example.com")]
+    [InlineData("alt.example.com", "alt.example.com")]
+    public async Task Mcp_WithPublicBindAndForwardedHost_AppliesOnlyAllowedHosts(string forwardedHost, string expectedHost)
+    {
+        await using var app = await StartAsync(
+            [.. PublicBind, ("Http:AllowedHosts:1", "alt.example.com"), ("Http:TrustForwardedHeaders", "true")]);
+
+        using var response = await PostAsync(
+            app, token: null, ("Host", "mcp.example.com"), ("X-Forwarded-Host", forwardedHost));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        response.Headers.GetValues("WWW-Authenticate").Should().ContainSingle()
+            .Which.Should().Contain($"resource_metadata=\"http://{expectedHost}/");
+    }
+
+    // Backlog B23
+    [Theory]
+    [InlineData("http://0.0.0.0:5001", "mcp.example.com", HttpStatusCode.OK)]
+    [InlineData("http://0.0.0.0:5001", "localhost", HttpStatusCode.BadRequest)]
+    [InlineData("http://*:5001", "evil.example", HttpStatusCode.BadRequest)]
+    [InlineData("http://localhost:5001", "localhost", HttpStatusCode.OK)]
+    [InlineData("http://localhost:5001", "mcp.example.com", HttpStatusCode.BadRequest)]
+    public async Task Mcp_WithKestrelEndpoint_FiltersHostByExposure(string url, string host, HttpStatusCode expected)
+    {
+        await using var app = await StartAsync(
+            ("Authentication:Enabled", "true"),
+            ("Kestrel:Endpoints:Public:Url", url),
+            ("Http:AllowedHosts:0", "mcp.example.com"));
+
+        using var response = await PostAsync(app, Token(), ("Host", host));
+
+        response.StatusCode.Should().Be(expected);
+    }
+
+    // Backlog B23
+    [Fact]
+    public async Task Start_WithExposedKestrelEndpointAndNoAllowedHosts_Throws()
+    {
+        var start = () => StartAsync(
+            ("Authentication:Enabled", "true"),
+            ("Kestrel:Endpoints:Public:Url", "http://0.0.0.0:5001"));
+
+        (await start.Should().ThrowAsync<OptionsValidationException>())
+            .Which.Message.Should().Contain("Http:AllowedHosts is required when Kestrel:Endpoints");
     }
 
     private async Task<WebApplication> StartAsync(params (string Key, string Value)[] settings)

@@ -89,15 +89,20 @@ internal sealed class OnBehalfOfGateMiddleware
         await context.Response.WriteAsync("Service Unavailable", context.RequestAborted).ConfigureAwait(false);
     }
 
+    // Every 401 challenge takes the URL from here, so that clients are always sent to one metadata document.
+    internal static string GetResourceMetadataUrl(HttpRequest request, HttpServerOptions options)
+    {
+        var baseUrl = string.IsNullOrEmpty(options.PublicBaseUrl)
+            ? $"{request.Scheme}://{request.Host.ToUriComponent()}{request.PathBase.ToUriComponent()}"
+            : new Uri(options.PublicBaseUrl).AbsoluteUri.TrimEnd('/');
+
+        return baseUrl + MetadataPath;
+    }
+
     private async Task RejectAsync(HttpContext context, string? claims)
     {
-        var publicBaseUrl = _httpOptions.Value.PublicBaseUrl;
-        var baseUrl = string.IsNullOrEmpty(publicBaseUrl)
-            ? $"{context.Request.Scheme}://{context.Request.Host.ToUriComponent()}{context.Request.PathBase.ToUriComponent()}"
-            : new Uri(publicBaseUrl).AbsoluteUri.TrimEnd('/');
-
         var challenge = "Bearer error=\"invalid_token\", error_description=\"On-Behalf-Of exchange failed\", "
-            + $"resource_metadata=\"{baseUrl}{MetadataPath}\"";
+            + $"resource_metadata=\"{GetResourceMetadataUrl(context.Request, _httpOptions.Value)}\"";
         if (!string.IsNullOrEmpty(claims))
         {
             challenge += $", claims=\"{Convert.ToBase64String(Encoding.UTF8.GetBytes(claims))}\"";

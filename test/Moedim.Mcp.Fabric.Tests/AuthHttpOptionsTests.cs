@@ -166,6 +166,8 @@ public sealed class AuthHttpOptionsTests
         options.AllowedOrigins.Should().BeEmpty();
         options.PublicBaseUrl.Should().BeNull();
         options.TrustForwardedHeaders.Should().BeFalse();
+        options.KnownProxies.Should().BeEmpty();
+        options.KnownNetworks.Should().BeEmpty();
     }
 
     /// <summary>Verifies IsLoopbackBind WithAddress ReturnsExpected.</summary>
@@ -198,7 +200,6 @@ public sealed class AuthHttpOptionsTests
     /// <summary>Verifies Validate WithUnknownBindAddress Fails.</summary>
     [Theory]
     [InlineData("example.com")]
-    [InlineData("")]
     public void Validate_WithUnknownBindAddress_Fails(string address)
         => ValidateHttp(Exposed(address)).FailureMessage.Should().Contain("Http:BindAddress");
 
@@ -216,7 +217,8 @@ public sealed class AuthHttpOptionsTests
 
     /// <summary>Verifies Validate WithPublicBaseUrl RequiresAbsoluteHttpUri.</summary>
     [Theory]
-    [InlineData("https://mcp.example.com/base", true)]
+    [InlineData("https://mcp.example.com", true)]
+    [InlineData("https://mcp.example.com/", true)]
     [InlineData("http://localhost:8080", true)]
     [InlineData("/relative", false)]
     [InlineData("ftp://mcp.example.com", false)]
@@ -234,4 +236,123 @@ public sealed class AuthHttpOptionsTests
     [InlineData("https://user@app.example.com", false)]
     public void Validate_WithAllowedOrigin_RequiresHttpOrigin(string origin, bool valid)
         => ValidateHttp(new HttpServerOptions { AllowedOrigins = [origin] }).Succeeded.Should().Be(valid);
+
+    // Backlog B1
+    [Theory]
+    [InlineData("https://login.microsoftonline.com/", null, $"https://sts.windows.net/{Tenant}/")]
+    [InlineData("https://LOGIN.microsoftonline.com", "https://ignored.example/", $"https://sts.windows.net/{Tenant}/")]
+    [InlineData("https://login.microsoftonline.us/", null, null)]
+    [InlineData("https://login.microsoftonline.us/", " ", null)]
+    [InlineData("https://login.microsoftonline.us/", "https://v1.example/", "https://v1.example/")]
+    public void GetValidIssuers_WithInstance_ReturnsDerivedIssuers(string instance, string? v1Issuer, string? expectedV1)
+    {
+        var options = new FabricAuthOptions { Instance = instance, TenantId = Tenant, V1Issuer = v1Issuer };
+
+        string[] expected = expectedV1 is null ? [options.GetAuthority()] : [options.GetAuthority(), expectedV1];
+
+        options.GetValidIssuers().Should().Equal(expected);
+    }
+
+    // Backlog B1
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("https://sts.example/tenant/", true)]
+    [InlineData("http://sts.example/tenant/", false)]
+    [InlineData("sts.example", false)]
+    public void Validate_WithV1Issuer_RequiresAbsoluteHttpsUri(string? issuer, bool valid)
+    {
+        var options = ValidAuth();
+        options.V1Issuer = issuer;
+
+        var result = ValidateAuth(options);
+
+        result.Succeeded.Should().Be(valid);
+        if (!valid)
+        {
+            result.FailureMessage.Should().Contain("Authentication:V1Issuer");
+        }
+    }
+
+    // Backlog B7
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void IsLoopbackBind_WithBlankAddress_ReturnsTrue(string? address)
+    {
+        var options = new HttpServerOptions { BindAddress = address! };
+
+        options.IsLoopbackBind().Should().BeTrue();
+        ValidateHttp(options, authEnabled: false).Succeeded.Should().BeTrue();
+    }
+
+    // Backlog B7
+    [Theory]
+    [InlineData("1")]
+    [InlineData("10.1")]
+    [InlineData("10.0.1")]
+    [InlineData("010.0.0.1")]
+    [InlineData("0x7f.0.0.1")]
+    [InlineData("10.0.0.5:80")]
+    [InlineData("[2001:db8::1]:80")]
+    public void Validate_WithIpShortForm_Fails(string address)
+        => ValidateHttp(Exposed(address)).FailureMessage.Should().Contain("Http:BindAddress");
+
+    // Backlog B7
+    [Theory]
+    [InlineData("192.168.1.10")]
+    [InlineData("2001:db8::1")]
+    [InlineData("[2001:db8::1]")]
+    public void Validate_WithFullIpAddress_Succeeds(string address)
+        => ValidateHttp(Exposed(address)).Succeeded.Should().BeTrue();
+
+    // Backlog B13
+    [Theory]
+    [InlineData("10.0.0.1", true)]
+    [InlineData("2001:db8::1", true)]
+    [InlineData("10.1", false)]
+    [InlineData("proxy.example", false)]
+    [InlineData("10.0.0.0/8", false)]
+    [InlineData("", false)]
+    public void Validate_WithKnownProxy_RequiresIpAddress(string proxy, bool valid)
+    {
+        var result = ValidateHttp(new HttpServerOptions { KnownProxies = [proxy] });
+
+        result.Succeeded.Should().Be(valid);
+        if (!valid)
+        {
+            result.FailureMessage.Should().Contain("Http:KnownProxies");
+        }
+    }
+
+    // Backlog B13
+    [Theory]
+    [InlineData("10.0.0.0/8", true)]
+    [InlineData("10.0.0.1/32", true)]
+    [InlineData("0.0.0.0/0", true)]
+    [InlineData("2001:db8::/32", true)]
+    [InlineData("10.0.0.0", false)]
+    [InlineData("10.0.0.0/33", false)]
+    [InlineData("10.0.0.0/-1", false)]
+    [InlineData("10/8", false)]
+    [InlineData("10.0.0.0/8/8", false)]
+    [InlineData("", false)]
+    public void Validate_WithKnownNetwork_RequiresCidr(string network, bool valid)
+    {
+        var result = ValidateHttp(new HttpServerOptions { KnownNetworks = [network] });
+
+        result.Succeeded.Should().Be(valid);
+        if (!valid)
+        {
+            result.FailureMessage.Should().Contain("Http:KnownNetworks");
+        }
+    }
+
+    // Backlog B14
+    [Theory]
+    [InlineData("https://mcp.example.com/base")]
+    [InlineData("https://mcp.example.com?q=1")]
+    public void Validate_WithPublicBaseUrlBeyondRoot_Fails(string url)
+        => ValidateHttp(new HttpServerOptions { PublicBaseUrl = url }).FailureMessage
+            .Should().Be("Http:PublicBaseUrl must be an absolute http or https URI without a path");
 }

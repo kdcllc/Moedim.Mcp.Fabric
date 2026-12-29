@@ -7,10 +7,12 @@ using AwesomeAssertions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Identity.Client;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -20,6 +22,7 @@ using ModelContextProtocol.AspNetCore;
 using Moedim.Mcp.Fabric.Extensions;
 using Moedim.Mcp.Fabric.Services.Http;
 using Xunit;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace Moedim.Mcp.Fabric.Tests;
 
@@ -39,6 +42,13 @@ public sealed class HttpHostAuthTests : IDisposable
     private readonly RSA _rsa = RSA.Create(2048);
     private readonly FakeOnBehalfOfClient _obo = new();
     private readonly StubHttpMessageHandler _fabric = new(_ => TestData.Json("""{"value":[]}"""));
+
+    private const string RemoteIpHeader = "X-Test-Remote-Ip";
+
+    private readonly CapturingLoggerProvider _logs = new();
+
+    // The issuer of the signing metadata is accepted besides the configured issuers.
+    private string _metadataIssuer = Authority;
 
     public void Dispose() => _rsa.Dispose();
 
@@ -287,6 +297,88 @@ public sealed class HttpHostAuthTests : IDisposable
         HttpHostExtensions.GetStartupValidationErrors(mixed).Should().BeNull();
     }
 
+    // Backlog B1
+    [Theory]
+    [InlineData($"https://login.microsoftonline.us/{TenantId}/v2.0", null, HttpStatusCode.OK)]
+    [InlineData(Authority, null, HttpStatusCode.Unauthorized)]
+    [InlineData($"https://sts.windows.net/{TenantId}/", null, HttpStatusCode.Unauthorized)]
+    [InlineData("https://v1.example/", "https://v1.example/", HttpStatusCode.OK)]
+    public async Task Mcp_WithSovereignInstance_AcceptsOnlyDerivedIssuers(
+        string issuer,
+        string? v1Issuer,
+        HttpStatusCode expected)
+    {
+        _metadataIssuer = "https://metadata.invalid/";
+        await using var app = await StartAsync(
+            ("Authentication:Instance", "https://login.microsoftonline.us/"),
+            ("Authentication:V1Issuer", v1Issuer!));
+
+        using var response = await PostAsync(app, ToolsList, Token(issuer: issuer));
+
+        response.StatusCode.Should().Be(expected);
+    }
+
+    // Backlog B14
+    [Theory]
+    [InlineData("https://mcp.example.com/", "https://mcp.example.com")]
+    [InlineData("", "http://localhost")]
+    public async Task Mcp_With401FromSdkOrGate_EmitsSameResourceMetadata(string publicBaseUrl, string expectedBase)
+    {
+        _obo.Failure = new MsalServiceException("invalid_grant", "failed");
+        await using var app = await StartAsync(("Http:PublicBaseUrl", publicBaseUrl));
+        var expected = $"resource_metadata=\"{expectedBase}{MetadataPath}\"";
+
+        using var fromSdk = await PostAsync(app, ToolsList, token: null);
+        using var fromGate = await PostAsync(app, ToolsList, Token());
+
+        fromSdk.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        fromGate.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        _obo.Calls.Should().Be(1);
+        Challenge(fromSdk).Should().Be($"Bearer {expected}");
+        Challenge(fromGate).Should().Contain(expected);
+
+        // The document stays reachable when a proxy forwards to another scheme and host than the public ones.
+        using var client = app.GetTestClient();
+        using var metadata = await client.GetAsync(MetadataPath, TestContext.Current.CancellationToken);
+        metadata.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    // Backlog B13
+    [Theory]
+    [InlineData("Http:KnownProxies:0", "10.0.0.1", "10.0.0.1", true)]
+    [InlineData("Http:KnownProxies:0", "10.0.0.1", "192.0.2.9", false)]
+    [InlineData("Http:KnownProxies:0", "10.0.0.1", "127.0.0.1", false)]
+    [InlineData("Http:KnownNetworks:0", "10.1.0.0/16", "10.1.255.255", true)]
+    [InlineData("Http:KnownNetworks:0", "10.1.0.0/16", "10.2.0.0", false)]
+    public async Task ForwardedHeaders_WithKnownSources_AreAppliedOnlyFromThem(
+        string key,
+        string value,
+        string remoteIp,
+        bool applied)
+    {
+        await using var app = await StartAsync(("Http:TrustForwardedHeaders", "true"), (key, value));
+
+        using var response = await PostAsync(
+            app, ToolsList, token: null, (RemoteIpHeader, remoteIp), ("X-Forwarded-Host", "mcp.example.com"));
+
+        Challenge(response).Should().Contain(
+            $"resource_metadata=\"http://{(applied ? "mcp.example.com" : "localhost")}{MetadataPath}\"");
+        _logs.Warnings.Should().NotContain(message => message.Contains("from any source"));
+    }
+
+    // Backlog B13
+    [Fact]
+    public async Task ForwardedHeaders_WithoutKnownSources_AreAppliedFromAnySourceAndWarn()
+    {
+        await using var app = await StartAsync(("Http:TrustForwardedHeaders", "true"));
+
+        using var response = await PostAsync(
+            app, ToolsList, token: null, (RemoteIpHeader, "192.0.2.9"), ("X-Forwarded-Host", "mcp.example.com"));
+
+        Challenge(response).Should().Contain($"resource_metadata=\"http://mcp.example.com{MetadataPath}\"");
+        _logs.Warnings.Should().ContainSingle(message => message.Contains("trusting forwarded headers from any source"));
+    }
+
     private async Task<WebApplication> StartAsync(params (string Key, string Value)[] settings)
     {
         var values = new Dictionary<string, string?>
@@ -308,10 +400,12 @@ public sealed class HttpHostAuthTests : IDisposable
             builder.WebHost.UseTestServer();
             builder.Configuration.AddInMemoryCollection(values);
             builder.Services.AddSingleton<IOnBehalfOfClient>(_obo);
+            builder.Services.AddSingleton<IStartupFilter, RemoteIpStartupFilter>();
+            builder.Logging.AddProvider(_logs);
             builder.Services.AddHttpClient(FabricHttpClientNames.PowerBi).ConfigurePrimaryHttpMessageHandler(() => _fabric);
             builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
-                options.Configuration = new OpenIdConnectConfiguration { Issuer = Authority };
+                options.Configuration = new OpenIdConnectConfiguration { Issuer = _metadataIssuer };
                 options.Configuration.SigningKeys.Add(new RsaSecurityKey(_rsa));
                 options.ConfigurationManager = null;
             });
@@ -382,6 +476,53 @@ public sealed class HttpHostAuthTests : IDisposable
 
     private static string Challenge(HttpResponseMessage response)
         => string.Join(", ", response.Headers.GetValues("WWW-Authenticate"));
+
+    // The test server has no connection address; this one takes it from a request header.
+    private sealed class RemoteIpStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, following) =>
+            {
+                if (context.Request.Headers.TryGetValue(RemoteIpHeader, out var value))
+                {
+                    context.Connection.RemoteIpAddress = IPAddress.Parse(value.ToString());
+                }
+
+                return following(context);
+            });
+            next(app);
+        };
+    }
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider, ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Warnings { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                Warnings.Enqueue(formatter(state, exception));
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
 
     private sealed class FakeOnBehalfOfClient : IOnBehalfOfClient
     {

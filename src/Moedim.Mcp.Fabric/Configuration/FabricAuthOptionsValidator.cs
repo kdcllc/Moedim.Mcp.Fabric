@@ -38,6 +38,12 @@ public sealed class FabricAuthOptionsValidator : IValidateOptions<FabricAuthOpti
             failures.Add("Authentication:Instance must be an absolute https URI");
         }
 
+        if (!string.IsNullOrWhiteSpace(options.V1Issuer)
+            && (!Uri.TryCreate(options.V1Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps))
+        {
+            failures.Add("Authentication:V1Issuer must be an absolute https URI");
+        }
+
         var credentialSources =
             (string.IsNullOrWhiteSpace(options.ClientSecret) ? 0 : 1)
             + (string.IsNullOrWhiteSpace(options.ClientCertificatePath) ? 0 : 1)

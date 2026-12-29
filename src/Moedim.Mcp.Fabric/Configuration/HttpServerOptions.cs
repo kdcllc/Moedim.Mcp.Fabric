@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+
 namespace Moedim.Mcp.Fabric.Configuration;
 
 /// <summary>
@@ -36,9 +40,45 @@ public sealed class HttpServerOptions
     public bool TrustForwardedHeaders { get; set; }
 
     /// <summary>
+    /// Gets or sets the IP addresses of the proxies whose forwarded headers are trusted.
+    /// </summary>
+    public string[] KnownProxies { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the CIDR networks of the proxies whose forwarded headers are trusted. When this and
+    /// <see cref="KnownProxies"/> are both empty, forwarded headers from any source are trusted.
+    /// </summary>
+    public string[] KnownNetworks { get; set; } = [];
+
+    /// <summary>
     /// Gets whether <see cref="BindAddress"/> is a loopback name or address.
     /// </summary>
-    /// <returns>True for localhost, 127.0.0.1, ::1 and [::1].</returns>
+    /// <returns>True for localhost, 127.0.0.1, ::1, [::1] and a blank value, which means localhost.</returns>
     public bool IsLoopbackBind()
-        => BindAddress.ToUpperInvariant() is "LOCALHOST" or "127.0.0.1" or "::1" or "[::1]";
+        => string.IsNullOrWhiteSpace(BindAddress)
+            || BindAddress.ToUpperInvariant() is "LOCALHOST" or "127.0.0.1" or "::1" or "[::1]";
+
+    // Stricter than IPAddress.TryParse, which also reads short and octal forms ("1", "10.1") and drops a port.
+    internal static bool TryParseIpAddress(string? value, out IPAddress? address)
+    {
+        if (!IPAddress.TryParse(value, out address))
+        {
+            return false;
+        }
+
+        return address.AddressFamily == AddressFamily.InterNetworkV6
+            ? !value!.StartsWith('[') || value.EndsWith(']')
+            : string.Equals(address.ToString(), value, StringComparison.Ordinal);
+    }
+
+    internal static bool TryParseNetwork(string? value, out IPNetwork network)
+    {
+        network = default;
+        var parts = value?.Split('/');
+
+        return parts is { Length: 2 }
+            && TryParseIpAddress(parts[0], out _)
+            && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            && IPNetwork.TryParse(value, out network);
+    }
 }

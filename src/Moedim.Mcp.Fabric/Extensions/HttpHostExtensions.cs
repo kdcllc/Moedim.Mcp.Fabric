@@ -1,10 +1,13 @@
 using System.Net;
+using System.Text.Encodings.Web;
 using DotNetEnv.Configuration;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
@@ -71,7 +74,19 @@ public static class HttpHostExtensions
             _ => auth.Enabled || kestrelSection.GetChildren().All(endpoint => IsLoopbackUrl(endpoint["Url"])),
             "Kestrel:Endpoints contains a non-loopback address; set Authentication:Enabled=true to expose the server");
 
-        ConfigureHostFiltering(builder.Services, http);
+        // Such an endpoint exposes the server even when Http:BindAddress is loopback.
+        var exposedEndpoint = auth.Enabled
+            && kestrelSection.GetChildren().Any(endpoint => !IsLoopbackUrl(endpoint["Url"]));
+        httpOptions.Validate(
+            options => !exposedEndpoint || options.AllowedHosts.Any(host => !string.IsNullOrWhiteSpace(host)),
+            "Http:AllowedHosts is required when Kestrel:Endpoints contains a non-loopback address");
+
+        var exposed = exposedEndpoint || !http.IsLoopbackBind();
+        string[] publicHosts = exposed
+            ? [.. http.AllowedHosts.Where(host => !string.IsNullOrWhiteSpace(host))]
+            : [];
+
+        ConfigureHostFiltering(builder.Services, exposed, publicHosts);
 
         builder.Services.AddFabricSemanticModel(builder.Configuration);
         builder.AddFabricTelemetry();
@@ -111,12 +126,21 @@ public static class HttpHostExtensions
             {
                 ForwardedHeaders = ForwardedHeaders.XForwardedFor
                     | ForwardedHeaders.XForwardedProto
-                    | ForwardedHeaders.XForwardedHost
+                    | ForwardedHeaders.XForwardedHost,
+                // Empty, for a loopback server, accepts any forwarded host.
+                AllowedHosts = publicHosts
             };
 
-            // The operator opted in, and the proxy address is not known in advance.
-            forwarded.KnownIPNetworks.Clear();
-            forwarded.KnownProxies.Clear();
+            TrustProxies(forwarded, http);
+            if (forwarded.KnownProxies.Count == 0 && forwarded.KnownIPNetworks.Count == 0)
+            {
+                app.Services.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger(LogCategory)
+                    .LogWarning(
+                        "Http:TrustForwardedHeaders is trusting forwarded headers from any source; "
+                        + "set Http:KnownProxies or Http:KnownNetworks");
+            }
+
             app.UseForwardedHeaders(forwarded);
         }
 
@@ -172,7 +196,31 @@ public static class HttpHostExtensions
         };
     }
 
-    private static void ConfigureHostFiltering(IServiceCollection services, HttpServerOptions http)
+    // Invalid entries are skipped, not thrown on: options validation reports them when the host starts.
+    private static void TrustProxies(ForwardedHeadersOptions forwarded, HttpServerOptions http)
+    {
+        // The defaults trust loopback; only the configured proxies are trusted, or any source when there are none.
+        forwarded.KnownIPNetworks.Clear();
+        forwarded.KnownProxies.Clear();
+
+        foreach (var value in http.KnownProxies)
+        {
+            if (HttpServerOptions.TryParseIpAddress(value, out var proxy))
+            {
+                forwarded.KnownProxies.Add(proxy!);
+            }
+        }
+
+        foreach (var value in http.KnownNetworks)
+        {
+            if (HttpServerOptions.TryParseNetwork(value, out var network))
+            {
+                forwarded.KnownIPNetworks.Add(network);
+            }
+        }
+    }
+
+    private static void ConfigureHostFiltering(IServiceCollection services, bool exposed, string[] publicHosts)
     {
         // The web host adds its own filter for every path, which would apply the list to the health checks too.
         // The type is internal to ASP.NET Core, hence the match by name.
@@ -186,9 +234,9 @@ public static class HttpHostExtensions
 
         services.PostConfigure<HostFilteringOptions>(options =>
         {
-            options.AllowedHosts = http.IsLoopbackBind()
-                ? ["localhost", "127.0.0.1", "[::1]"]
-                : http.AllowedHosts.Where(host => !string.IsNullOrWhiteSpace(host)).ToList();
+            options.AllowedHosts = exposed
+                ? publicHosts
+                : ["localhost", "127.0.0.1", "[::1]"];
             options.AllowEmptyHosts = false;
             options.IncludeFailureMessage = false;
         });
@@ -213,11 +261,7 @@ public static class HttpHostExtensions
                     ValidateAudience = true,
                     ValidAudiences = [auth.GetAudience(), auth.ClientId],
                     ValidateIssuer = true,
-                    ValidIssuers =
-                    [
-                        $"https://login.microsoftonline.com/{auth.TenantId}/v2.0",
-                        $"https://sts.windows.net/{auth.TenantId}/"
-                    ],
+                    ValidIssuers = auth.GetValidIssuers(),
                     ValidateLifetime = true,
                     RequireExpirationTime = true,
                     RequireSignedTokens = true,
@@ -235,20 +279,23 @@ public static class HttpHostExtensions
                     }
                 };
             })
-            .AddMcp(options =>
-            {
-                var metadata = new ProtectedResourceMetadata
+            .AddScheme<McpAuthenticationOptions, PublicUrlMcpAuthenticationHandler>(
+                McpAuthenticationDefaults.AuthenticationScheme,
+                "MCP Authentication",
+                options =>
                 {
-                    AuthorizationServers = [auth.GetAuthority()],
-                    ScopesSupported = [$"{auth.GetAudience()}/{auth.Scope}"]
-                };
-                if (!string.IsNullOrEmpty(http.PublicBaseUrl))
-                {
-                    metadata.Resource = http.PublicBaseUrl.TrimEnd('/') + McpPath;
-                }
+                    var metadata = new ProtectedResourceMetadata
+                    {
+                        AuthorizationServers = [auth.GetAuthority()],
+                        ScopesSupported = [$"{auth.GetAudience()}/{auth.Scope}"]
+                    };
+                    if (!string.IsNullOrEmpty(http.PublicBaseUrl))
+                    {
+                        metadata.Resource = http.PublicBaseUrl.TrimEnd('/') + McpPath;
+                    }
 
-                options.ResourceMetadata = metadata;
-            });
+                    options.ResourceMetadata = metadata;
+                });
 
         services.AddAuthorizationBuilder().AddPolicy(PolicyName, policy => policy
             .RequireAuthenticatedUser()
@@ -307,5 +354,24 @@ public static class HttpHostExtensions
                 redirect ? "Enabled" : "Disabled");
             logger.LogInformation("Available tools: {Tools}", string.Join(", ", ToolCatalog.GetToolNames()));
         });
+    }
+
+    // The SDK builds its challenge from the request and ignores Http:PublicBaseUrl. Setting
+    // McpAuthenticationOptions.ResourceMetadataUri instead would serve the document only to requests whose host
+    // and scheme match, which fails behind a TLS-terminating proxy, so only the challenge is replaced.
+    private sealed class PublicUrlMcpAuthenticationHandler(
+        IOptionsMonitor<McpAuthenticationOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder,
+        IOptions<HttpServerOptions> httpOptions)
+        : McpAuthenticationHandler(options, logger, encoder)
+    {
+        protected override Task HandleChallengeAsync(AuthenticationProperties properties)
+        {
+            var url = OnBehalfOfGateMiddleware.GetResourceMetadataUrl(Request, httpOptions.Value);
+            Response.StatusCode = StatusCodes.Status401Unauthorized;
+            Response.Headers.Append("WWW-Authenticate", $"Bearer resource_metadata=\"{url}\"");
+            return Task.CompletedTask;
+        }
     }
 }

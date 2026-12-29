@@ -23,6 +23,12 @@ public sealed class FabricAuthOptions
     public string Instance { get; set; } = "https://login.microsoftonline.com/";
 
     /// <summary>
+    /// Gets or sets the v1.0 token issuer accepted outside the public cloud. When null, v1.0 tokens are rejected there.
+    /// Ignored for the public cloud, whose v1.0 issuer is derived from <see cref="TenantId"/>.
+    /// </summary>
+    public string? V1Issuer { get; set; }
+
+    /// <summary>
     /// Gets or sets the tenant ID (GUID). Required when <see cref="Enabled"/> is true.
     /// </summary>
     public string? TenantId { get; set; }
@@ -90,4 +96,17 @@ public sealed class FabricAuthOptions
     /// </summary>
     /// <returns>The v2.0 authority URL.</returns>
     public string GetAuthority() => $"{Instance.TrimEnd('/')}/{TenantId}/v2.0";
+
+    /// <summary>
+    /// Gets the token issuers accepted for the configured tenant.
+    /// </summary>
+    /// <returns>The v2.0 issuer, followed by the v1.0 issuer when there is one.</returns>
+    public IReadOnlyList<string> GetValidIssuers()
+    {
+        var isPublicCloud = Uri.TryCreate(Instance, UriKind.Absolute, out var instance)
+            && string.Equals(instance.Host, "login.microsoftonline.com", StringComparison.OrdinalIgnoreCase);
+        var v1Issuer = isPublicCloud ? $"https://sts.windows.net/{TenantId}/" : V1Issuer;
+
+        return string.IsNullOrWhiteSpace(v1Issuer) ? [GetAuthority()] : [GetAuthority(), v1Issuer];
+    }
 }

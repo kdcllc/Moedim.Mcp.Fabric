@@ -1,4 +1,3 @@
-using System.Net;
 using Microsoft.Extensions.Options;
 
 namespace Moedim.Mcp.Fabric.Configuration;
@@ -43,9 +42,26 @@ public sealed class HttpServerOptionsValidator : IValidateOptions<HttpServerOpti
             }
         }
 
-        if (!string.IsNullOrEmpty(options.PublicBaseUrl) && !TryParseHttpUri(options.PublicBaseUrl, out _))
+        // The resource metadata document is served at the root, so a base path would publish a dead URL.
+        if (!string.IsNullOrEmpty(options.PublicBaseUrl) && !IsHttpOrigin(options.PublicBaseUrl))
         {
-            failures.Add("Http:PublicBaseUrl must be an absolute http or https URI");
+            failures.Add("Http:PublicBaseUrl must be an absolute http or https URI without a path");
+        }
+
+        foreach (var proxy in options.KnownProxies)
+        {
+            if (!HttpServerOptions.TryParseIpAddress(proxy, out _))
+            {
+                failures.Add($"Http:KnownProxies entry '{proxy}' must be an IP address");
+            }
+        }
+
+        foreach (var network in options.KnownNetworks)
+        {
+            if (!HttpServerOptions.TryParseNetwork(network, out _))
+            {
+                failures.Add($"Http:KnownNetworks entry '{network}' must be a network in CIDR notation");
+            }
         }
 
         foreach (var origin in options.AllowedOrigins)
@@ -63,7 +79,7 @@ public sealed class HttpServerOptionsValidator : IValidateOptions<HttpServerOpti
         => options.IsLoopbackBind()
             || options.BindAddress is "0.0.0.0" or "*"
             || string.Equals(options.BindAddress, "any", StringComparison.OrdinalIgnoreCase)
-            || IPAddress.TryParse(options.BindAddress, out _);
+            || HttpServerOptions.TryParseIpAddress(options.BindAddress, out _);
 
     private static bool TryParseHttpUri(string? value, out Uri? uri)
         => Uri.TryCreate(value, UriKind.Absolute, out uri)
